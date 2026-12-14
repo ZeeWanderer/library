@@ -8,6 +8,7 @@
 #include <QEventLoopLocker>
 #include <QGuiApplication>
 #include <QPainter>
+#include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickItemGrabResult>
@@ -1060,6 +1061,53 @@ private:
         QVERIFY(findOnline && finder);
         click(findOnline);
         QTRY_VERIFY(finder->property("opened").toBool());
+        auto *provider = window->findChild<QQuickItem *>("bookProvider");
+        auto *query = window->findChild<QQuickItem *>("bookQuery");
+        QVERIFY(provider && query);
+        // ComboBox defers creation of the popup until it is requested.
+        auto *providers = provider->property("popup").value<QObject *>();
+        QVERIFY(providers);
+        const auto term = query->property("text");
+        const auto originalPalette = QGuiApplication::palette();
+        const auto restorePalette = qScopeGuard([&] { QGuiApplication::setPalette(originalPalette); });
+        for (bool dark : {false, true}) {
+            QPalette palette = originalPalette;
+            palette.setColor(QPalette::Window, dark ? Qt::black : Qt::white);
+            palette.setColor(QPalette::ButtonText, dark ? Qt::white : Qt::black);
+            palette.setColor(QPalette::Text, dark ? Qt::white : Qt::black);
+            palette.setColor(QPalette::Dark, dark ? Qt::white : Qt::black);
+            QGuiApplication::setPalette(palette);
+            click(provider);
+            QTRY_VERIFY(providers->property("opened").toBool());
+            auto *label = provider->property("contentItem").value<QQuickItem *>();
+            auto *choices = providers->property("contentItem").value<QQuickItem *>();
+            QVERIFY(label && choices);
+            QCOMPARE(label->property("color").value<QColor>(), QColor("#542f14"));
+            QTRY_COMPARE(choices->property("count").toInt(), 2);
+            QTRY_VERIFY(choices->height() > 0);
+            QTest::qWait(60);
+            QVERIFY(window->grabWindow().save(dark ? "provider-dark.png" : "provider-light.png"));
+            const QPointF row(choices->width() / 2, choices->height() * (dark ? 0.25 : 0.75));
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, choices->mapToScene(row).toPoint());
+            QTRY_VERIFY(!providers->property("visible").toBool());
+            QCOMPARE(provider->property("currentText").toString(), dark ? "Open Library" : "Crossref");
+            QCOMPARE(query->property("text"), term);
+        }
+        click(provider);
+        QTRY_VERIFY(providers->property("opened").toBool());
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!providers->property("visible").toBool());
+        QVERIFY(finder->property("opened").toBool());
+        click(provider);
+        QTRY_VERIFY(providers->property("opened").toBool());
+        click(query);
+        QTRY_VERIFY(!providers->property("visible").toBool());
+        QVERIFY(finder->property("opened").toBool());
+        click(provider);
+        QTRY_VERIFY(providers->property("opened").toBool());
+        click(provider);
+        QTRY_VERIFY(!providers->property("visible").toBool());
+        QVERIFY(finder->property("opened").toBool());
         QVERIFY(!finder->property("searched").toBool());
         QTest::keyClick(window,Qt::Key_Escape);
         QTRY_VERIFY(!finder->property("visible").toBool());

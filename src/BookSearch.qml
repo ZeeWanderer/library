@@ -82,11 +82,83 @@ Dialog {
             spacing: 7
             ComboBox {
                 id: sources
+                objectName: "bookProvider"
+                Accessible.name: "Metadata provider"
                 width: 164; height: 34
                 model: ["Open Library", "Crossref"]
                 focusPolicy: Qt.ClickFocus
                 font { family: "serif"; pixelSize: 15 }
-                background: Rectangle { color: "#fffaf1"; radius: 5; border.color: "#b99c7b" }
+                // The Basic style draws its double arrow using the dark role.
+                palette.dark: "#744723"
+                leftPadding: 12
+                contentItem: Text {
+                    text: sources.displayText
+                    verticalAlignment: Text.AlignVCenter
+                    color: "#542f14"
+                    font: sources.font
+                    elide: Text.ElideRight
+                }
+                background: Rectangle {
+                    color: sources.down ? "#f1e6d5" : "#fffaf1"
+                    radius: 5
+                    border.color: "#b99c7b"
+                }
+                delegate: ItemDelegate {
+                    id: choice
+                    required property int index
+                    required property string modelData
+                    width: ListView.view.width
+                    height: 36
+                    padding: 0
+                    text: modelData
+                    highlighted: sources.highlightedIndex === index
+                    contentItem: Text {
+                        text: choice.text
+                        leftPadding: 12
+                        rightPadding: 30
+                        verticalAlignment: Text.AlignVCenter
+                        color: "#633614"
+                        font: sources.font
+                        elide: Text.ElideRight
+                    }
+                    background: Rectangle {
+                        radius: 4
+                        color: choice.down ? "#e5cead" : choice.highlighted ? "#f1e6d5" : "transparent"
+                        Rectangle {
+                            visible: choice.index > 0
+                            width: parent.width; height: 1
+                            color: "#ded8d0"
+                        }
+                        Text {
+                            visible: sources.currentIndex === choice.index
+                            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                            text: "✓"
+                            color: "#693914"
+                            font.pixelSize: 17
+                        }
+                    }
+                }
+                popup: Popup {
+                    popupType: Popup.Item
+                    padding: 8
+                    x: -leftPadding
+                    y: sources.height + 4
+                    width: sources.width + horizontalPadding * 2
+                    height: contentItem.implicitHeight + topPadding + bottomPadding
+                    modal: true
+                    dim: false
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: PopoverSurface {
+                        PopoverFrame { anchors.fill: parent; anchors.margins: 6 }
+                    }
+                    contentItem: ListView {
+                        implicitHeight: contentHeight
+                        interactive: false
+                        model: sources.delegateModel
+                        currentIndex: sources.highlightedIndex
+                        highlightMoveDuration: 0
+                    }
+                }
             }
             TextField {
                 id: query
@@ -95,6 +167,9 @@ Dialog {
                 placeholderText: "Title, author or ISBN"
                 maximumLength: 256
                 color: "#542f14"
+                placeholderTextColor: "#88694e"
+                selectionColor: "#905537"
+                selectedTextColor: "#fffaf2"
                 font { family: "serif"; pixelSize: 15 }
                 selectByMouse: true
                 focusPolicy: Qt.ClickFocus
