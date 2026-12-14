@@ -11,4 +11,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     qt_add_executable(chooser-test chooser.cpp)
     target_link_libraries(chooser-test PRIVATE library_shelf library_core Qt6::Test)
     add_test(NAME chooser COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:chooser-test>)
+
+    qt_add_executable(concurrent-test concurrent.cpp)
+    target_link_libraries(concurrent-test PRIVATE library_shelf library_core Qt6::Test)
+    add_dependencies(concurrent-test library)
+    add_test(NAME concurrent COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:concurrent-test>
+        "$<TARGET_FILE:library>" "${PROJECT_SOURCE_DIR}/src/Main.qml")
+    set_tests_properties(concurrent PROPERTIES TIMEOUT 45 ENVIRONMENT "QT_QPA_PLATFORM=wayland" LABELS "integration;graphics")
 endif()

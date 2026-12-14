@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QSettings>
 #include <QThreadPool>
+#include <QUuid>
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
 #include <QStandardPaths>
@@ -31,6 +32,8 @@ QSize rasterSize(const PageLayout &layout)
     return (layout.size*2).boundedTo(rasterLimit);
 }
 
+struct ManagedFile { QString root, libraryId, fileId; };
+
 struct Batch {
     QHash<int,QImage> pages;
     int total = 0, resume = 1;
@@ -38,9 +41,29 @@ struct Batch {
     bool preview = false;
     bool rtl = false, single = false, fixed = false;
     QString error, cursor, localState, title, author;
+    ManagedFile managed;
     ReadingIndex index;
     QVariantList marks;
 };
+
+// Open With can reach a managed file before the shelf does. Only recognize
+// the configured library, and only when its catalog confirms the exact file.
+// Never discover a catalog by walking up from an arbitrary loose ebook.
+ManagedFile recognizeManagedFile(const QString &source)
+{
+    const QFileInfo file(QFileInfo(source).canonicalFilePath());
+    const auto id = file.completeBaseName();
+    if (QUuid(id).isNull()) return {};
+    QSettings settings;
+    const auto configured = settings.value("lastLibrary").toString();
+    if (configured.isEmpty()) return {};
+    const auto root = QFileInfo(configured).canonicalFilePath();
+    if (root.isEmpty() || file.absolutePath() != root + "/books/" + id.left(2)) return {};
+    Catalog db(root,Catalog::Access::ReadOnly);
+    if (!settings.contains("shelf/knownWorks/"+db.id()) || db.filePath(id) != file.filePath())
+        return {};
+    return {root,db.id(),id};
+}
 
 // State writes must preserve reading order. The process owns this queue,
 // so closing a window never joins a database worker on the GUI thread.
@@ -506,6 +529,11 @@ void ReaderDocument::prepare()
                 if (initial) {
                     annotations = batch.marks;
                     localState = batch.localState;
+                    if (!batch.managed.root.isEmpty()) {
+                        root = batch.managed.root;
+                        libraryId = batch.managed.libraryId;
+                        fileId = batch.managed.fileId;
+                    }
                     bookTitle = batch.title;
                     bookAuthor = batch.author;
                     rtl = batch.rtl;
@@ -533,7 +561,9 @@ void ReaderDocument::prepare()
             Catalog::Position saved{cursor,{}};
             QVariantList marks;
             QString local;
-            if (initial && root.isEmpty()) {
+            ManagedFile managed{root,libraryId,id};
+            if (initial && root.isEmpty()) managed = recognizeManagedFile(path);
+            if (initial && managed.root.isEmpty()) {
                 const auto ext = QFileInfo(path).suffix().toLower();
                 if (ext != "epub" && ext != "fb2" && ext != "mobi" && ext != "prc")
                     throw std::runtime_error("Choose an EPUB, FB2 or MOBI book.");
@@ -543,10 +573,12 @@ void ReaderDocument::prepare()
                 saved = {settings.value("location").toString(),settings.value("timestamp").toString()};
                 marks = settings.value("marks").toList();
             } else if (initial) {
-                Catalog db(root,Catalog::Access::ReadOnly,libraryId);
-                if (db.filePath(id) != path) throw std::runtime_error("The book has moved or been replaced.");
-                saved = db.readingPosition(id);
-                marks = db.readerMarks(id);
+                Catalog db(managed.root,Catalog::Access::ReadOnly,managed.libraryId);
+                const auto expected = db.filePath(managed.fileId);
+                if (expected.isEmpty() || expected != (root.isEmpty() ? QFileInfo(path).canonicalFilePath() : path))
+                    throw std::runtime_error("The book has moved or been replaced.");
+                saved = db.readingPosition(managed.fileId);
+                marks = db.readerMarks(managed.fileId);
             }
             auto batch = *stop ? Batch{} : render(path,request,*stop,saved,format,singlePage,initial,updates);
             if (!reuse.pages.isEmpty()) {
@@ -557,6 +589,7 @@ void ReaderDocument::prepare()
             }
             batch.marks = marks;
             batch.localState = local;
+            batch.managed = managed;
             updates.addResult(std::move(batch));
         } catch (const std::exception &e) {
             Batch batch;

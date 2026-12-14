@@ -162,8 +162,11 @@ Item {
             property real startY
             property bool dragging: false
             property real retainedOffset: -1
+            property point refreshAnchor
             Connections {
                 target: surface.shelf
+                function onAboutToRefresh() { grid.refreshAnchor = surface.bookAnchor() }
+                function onRefreshed() { surface.restoreAnchor(grid.refreshAnchor) }
                 function onEdited() {
                     if (grid.retainedOffset < 0) return
                     grid.grabbed = -1

@@ -1,4 +1,5 @@
 #include "shelf.h"
+#include "desktopinstance.h"
 #include "readerlaunch.h"
 #include <QGuiApplication>
 #include <QIcon>
@@ -47,6 +48,7 @@ int main(int argc, char **argv)
     if (!qEnvironmentVariableIsSet("QSG_RHI_BACKEND"))
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
 
+    DesktopInstance instance;
     if (reader) {
         QVariantMap properties;
         if (managed) {
@@ -63,16 +65,28 @@ int main(int argc, char **argv)
             }
             if (!path.isEmpty()) properties.insert("path",QFileInfo(path).absoluteFilePath());
         }
+        if (properties.contains("path")) {
+            const auto start = instance.start(properties.value("path").toString());
+            if (start != DesktopInstance::Start::Primary)
+                return start == DesktopInstance::Start::Forwarded ? 0 : 1;
+        } else {
+            properties.insert("instance",QVariant::fromValue(&instance));
+        }
         app.setWindowIcon(QIcon(":/resources/icons/library-reader.svg"));
         QQmlApplicationEngine engine;
         engine.setInitialProperties(properties);
         engine.loadFromModule("Library.App","ReaderWindow");
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
         if (!window) return 1;
+        instance.attach(window);
         if (managed) ReaderSessions::attach(window);
         return app.exec();
     }
 
+    const auto directory = path.isEmpty() ? QString{} : QDir(path).absolutePath();
+    const auto start = instance.start({},directory);
+    if (start != DesktopInstance::Start::Primary)
+        return start == DesktopInstance::Start::Forwarded ? 0 : 1;
     app.setQuitOnLastWindowClosed(false);
     auto *covers = new Covers;
     Shelf shelf(covers);
@@ -84,7 +98,8 @@ int main(int argc, char **argv)
     engine.loadFromModule("Library.App", "Main");
     if (engine.rootObjects().isEmpty())
         return 1;
-    const QString root = path.isEmpty() ? QSettings().value("lastLibrary").toString() : QDir(path).absolutePath();
+    const QString root = directory.isEmpty() ? QSettings().value("lastLibrary").toString() : directory;
     if (!root.isEmpty()) shelf.open(QUrl::fromLocalFile(root));
+    instance.attach(qobject_cast<QQuickWindow *>(engine.rootObjects().first()),&shelf);
     return app.exec();
 }

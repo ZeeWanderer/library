@@ -215,6 +215,42 @@ QJsonArray Curation::tools() const
     return readOnly ? readers : editors;
 }
 
+// The metadata and import digests belong to the catalog snapshot. Inspect the
+// actual bytes only after releasing it so a large batch cannot block COMMIT.
+static Object fileQuality(const QString &path, const QString &importHash)
+{
+    Object quality;
+    QFile input(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (input.open(QIODevice::ReadOnly) && hash.addData(&input)) {
+        quality["current_bytes"] = input.size();
+        quality["current_sha256"] = QString::fromLatin1(hash.result().toHex());
+        quality["matches_import"] = quality["current_sha256"] == importHash;
+    } else quality["error"] = "Could not read the file.";
+    if (path.endsWith(".epub")) {
+        try {
+            quality["epub"] = epubInventory(path);
+        } catch (const std::exception &error) {
+            quality["epub_error"] = QString::fromUtf8(error.what());
+        }
+    }
+    return quality;
+}
+
+static void inspectFiles(Catalog &db, Object &work)
+{
+    auto files = work["files"].toArray();
+    for (auto row : files) {
+        auto file = row.toObject();
+        const auto path = db.filePath(file["file_id"].toString());
+        file["available"] = !path.isEmpty();
+        if (!path.isEmpty())
+            file["quality"] = fileQuality(path,file["import_sha256"].toString());
+        row = file;
+    }
+    work["files"] = files;
+}
+
 QJsonObject Curation::call(const QString &tool, const Object &args)
 {
     Object schema;
@@ -253,6 +289,7 @@ QJsonObject Curation::call(const QString &tool, const Object &args)
                 const auto id = files.value(0).toString();
                 if (args.contains("file_id") && args["file_id"] != id) continue;
                 const auto relative = files.value(1).toString();
+                files.finish(); // Release the SQLite cursor before decoding the cover.
                 if (!args.contains("file_id") && !relative.isEmpty()) {
                     const auto path = db.root.absoluteFilePath(relative);
                     if (!relative.startsWith("attachments/covers/") || QDir::cleanPath(relative) != relative ||
@@ -298,18 +335,32 @@ QJsonObject Curation::call(const QString &tool, const Object &args)
     Catalog db(root,apply ? Catalog::Access::Curation : Catalog::Access::ReadOnly);
     if (db.id() != libraryId || db.root.absolutePath() != root)
         fail("The library changed. Restart the connection.");
+    Object result;
     db.query(apply ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
-        auto result = edit ? change(db,tool,args) : read(db,tool,args);
+        result = edit ? change(db,tool,args) : read(db,tool,args);
         result["library_id"] = libraryId;
         if (!result.contains("generation"))
             result["generation"] = db.generation();
         db.query("COMMIT");
-        return result;
     } catch (...) {
         db.connection.db.rollback();
         throw;
     }
+    if (tool == "inspect_book" && args["include_quality"].toBool()) {
+        if (args.contains("work_id")) {
+            inspectFiles(db,result);
+        } else {
+            auto items = result["items"].toArray();
+            for (auto row : items) {
+                auto work = row.toObject();
+                inspectFiles(db,work);
+                row = work;
+            }
+            result["items"] = items;
+        }
+    }
+    return result;
 }
 
 QJsonObject Curation::search(Catalog &db, const Object &args) const
@@ -413,26 +464,8 @@ QJsonObject Curation::inspect(Catalog &db, const QString &id, const Object &args
     while (rows.next()) {
         auto file = row(rows);
         const auto fileId = file["file_id"].toString();
-        const auto path = db.filePath(fileId);
-        file["available"] = !path.isEmpty();
-        if (args["include_quality"].toBool() && !path.isEmpty()) {
-            Object quality;
-            QFile input(path);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            if (input.open(QIODevice::ReadOnly) && hash.addData(&input)) {
-                quality["current_bytes"] = input.size();
-                quality["current_sha256"] = QString::fromLatin1(hash.result().toHex());
-                quality["matches_import"] = quality["current_sha256"] == file["import_sha256"];
-            } else quality["error"] = "Could not read the file.";
-            if (path.endsWith(".epub")) {
-                try {
-                    quality["epub"] = epubInventory(path);
-                } catch (const std::exception &error) {
-                    quality["epub_error"] = QString::fromUtf8(error.what());
-                }
-            }
-            file["quality"] = quality;
-        }
+        if (!args["include_quality"].toBool())
+            file["available"] = !db.filePath(fileId).isEmpty();
         if (args["include_progress"].toBool()) {
             Array marks;
             auto m = db.query("SELECT source,locator,observed_at FROM progress WHERE file_id=? ORDER BY observed_at DESC",{fileId});

@@ -34,6 +34,7 @@ public:
     QVariantList entries() const { return entriesFor(selected); }
     Q_INVOKABLE QVariantList entriesFor(const QString &section) const;
     Q_INVOKABLE void open(const QUrl &directory);
+    Q_INVOKABLE void requestRefresh();
     Q_INVOKABLE void create(const QUrl &directory, const QString &name);
     Q_INVOKABLE void add(const QList<QUrl> &files, const QString &section, bool checkIsbn = false);
     Q_INVOKABLE void launch(const QString &fileId);
@@ -50,6 +51,8 @@ public:
 signals:
     void readerRequested(QString fileId, QString path, QString title, QString author, QString root, QString libraryId);
     void changed();
+    void aboutToRefresh();
+    void refreshed();
     void busyChanged();
     void edited();
     void imported(QVariantMap entry, QString isbn);
@@ -69,7 +72,10 @@ private:
     QSet<QString> newBooks;
     QList<Collection> sections;
     QFileSystemWatcher updates;
-    QTimer debounce;
+    QTimer debounce, recheck;
+    bool refreshing = false;
+    bool refreshPending = false;
+    QString refreshError;
     qint64 generation = -1;
     quint64 loadSerial = 0;
     bool loading = false;

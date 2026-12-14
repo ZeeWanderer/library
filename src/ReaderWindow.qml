@@ -11,6 +11,7 @@ Window {
     property string libraryRoot
     property string libraryId
     property string path
+    property var instance: null
     property string bookTitle: book.title || path.split("/").pop().replace(/\.[^.]*$/, "") || "Library Reader"
     property string author: book.author
     readonly property bool managed: libraryRoot.length > 0
@@ -143,6 +144,10 @@ Window {
         id: book
         objectName: "readerDocument"
         onChosen: file => {
+            if (reader.instance && !reader.instance.claimSelection(file)) {
+                reader.close()
+                return
+            }
             reader.path = file
             reader.layoutText()
             book.open(file,"","","")

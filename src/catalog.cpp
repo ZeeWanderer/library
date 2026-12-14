@@ -316,18 +316,42 @@ Catalog::Position Catalog::readingPosition(const QString &fileId) const
     return q.next() ? Position{q.value(0).toString(),q.value(1).toString()} : Position{};
 }
 
+// Reader state is not a shelf edit. Acquire SQLite's writer slot before
+// validating the file, but leave work revisions and shelf generation alone.
+void Catalog::writeReaderState(const QString &fileId, const std::function<void()> &write)
+{
+    // A busy timeout does not guarantee fairness. An uninterrupted stream
+    // of turns can reacquire SQLite's writer slot before an editor wakes.
+    // Yield to an announced publisher before BEGIN, never while holding SQL
+    // locks. Ordinary page turns need no extra lock-file writes.
+    const auto path = root.filePath(".publish.lock");
+    QLockFile publisher(path);
+    if (QFileInfo::exists(path) && !publisher.tryLock(3000))
+        fail("The library is busy.");
+    query("BEGIN IMMEDIATE");
+    try {
+        checkIdentity();
+        if (filePath(fileId).isEmpty()) fail("The book is no longer available.");
+        write();
+        query("COMMIT");
+    } catch (...) {
+        connection.db.rollback();
+        throw;
+    }
+}
+
 void Catalog::saveLocation(const QString &fileId, const QString &location)
 {
     if (mode != Access::Desktop || location.isEmpty())
         fail("Cannot save this reading position.");
-    checkIdentity();
-    if (filePath(fileId).isEmpty()) fail("The book is no longer available.");
-    // A reread can move backwards. Preserve every other source independently.
-    query("INSERT INTO progress(file_id,source,locator,observed_at) VALUES (?,'library',?,?) "
-          "ON CONFLICT(file_id,source) DO UPDATE SET "
-          "locator=excluded.locator,observed_at=excluded.observed_at",
-          {fileId, location,
-           QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)});
+    writeReaderState(fileId,[&] {
+        // A reread can move backwards. Preserve every other source independently.
+        query("INSERT INTO progress(file_id,source,locator,observed_at) VALUES (?,'library',?,?) "
+              "ON CONFLICT(file_id,source) DO UPDATE SET "
+              "locator=excluded.locator,observed_at=excluded.observed_at",
+              {fileId, location,
+               QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)});
+    });
 }
 
 QVariantList Catalog::readerMarks(const QString &fileId) const
@@ -345,16 +369,16 @@ void Catalog::setReaderMark(const QString &fileId, const QString &location, cons
 {
     if (mode != Access::Desktop || location.isEmpty() || (kind != "bookmark" && kind != "note"))
         fail("Invalid reading mark.");
-    checkIdentity();
-    if (filePath(fileId).isEmpty()) fail("The book is no longer available.");
-    query("CREATE TABLE IF NOT EXISTS reader_mark (file_id TEXT NOT NULL REFERENCES book_file,"
-          "locator TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,"
-          "PRIMARY KEY(file_id, locator, kind)) STRICT");
-    if (remove)
-        query("DELETE FROM reader_mark WHERE file_id=? AND locator=? AND kind=?",{fileId,location,kind});
-    else
-        query("INSERT INTO reader_mark VALUES(?,?,?,?) ON CONFLICT(file_id,locator,kind) "
-              "DO UPDATE SET body=excluded.body",{fileId,location,kind,body.left(8000)});
+    writeReaderState(fileId,[&] {
+        query("CREATE TABLE IF NOT EXISTS reader_mark (file_id TEXT NOT NULL REFERENCES book_file,"
+              "locator TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,"
+              "PRIMARY KEY(file_id, locator, kind)) STRICT");
+        if (remove)
+            query("DELETE FROM reader_mark WHERE file_id=? AND locator=? AND kind=?",{fileId,location,kind});
+        else
+            query("INSERT INTO reader_mark VALUES(?,?,?,?) ON CONFLICT(file_id,locator,kind) "
+                  "DO UPDATE SET body=excluded.body",{fileId,location,kind,body.left(8000)});
+    });
 }
 
 QString Catalog::importFile(const Import &request, QString *isbn)
@@ -510,6 +534,7 @@ void Catalog::editShelf(qint64 expectedGeneration, const std::function<bool()> &
         fail("The library is busy.");
     query("BEGIN IMMEDIATE");
     try {
+        checkIdentity();
         if (generation() != expectedGeneration)
             fail("The library changed. Review the selection and try again.");
         if (edit())

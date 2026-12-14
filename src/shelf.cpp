@@ -23,13 +23,25 @@ Shelf::Shelf(Covers *covers) : covers(covers)
     // transaction has settled, including changes from a separate MCP client.
     debounce.setSingleShot(true);
     debounce.setInterval(180);
-    connect(&updates,&QFileSystemWatcher::fileChanged,this,[this] { debounce.start(); });
+    connect(&updates,&QFileSystemWatcher::fileChanged,this,&Shelf::requestRefresh);
     connect(&debounce,&QTimer::timeout,this,[this] {
-        if (loading)
-            debounce.start();
-        else if (!folder.isEmpty())
-            load(folder,false,{},{},true);
+        if (loading || refreshing || folder.isEmpty()) return;
+        refreshPending = false;
+        load(folder,false,{},{},true);
     });
+    // Notifications can be dropped, especially on mounted storage. Only
+    // materialize a shelf when its generation actually changed.
+    recheck.setTimerType(Qt::VeryCoarseTimer);
+    recheck.setInterval(5000);
+    connect(&recheck,&QTimer::timeout,this,&Shelf::requestRefresh);
+}
+
+void Shelf::requestRefresh()
+{
+    if (folder.isEmpty()) return;
+    refreshPending = true;
+    // The first event sets a deadline. Ongoing writes must not postpone it.
+    if (!loading && !refreshing && !debounce.isActive()) debounce.start();
 }
 
 QStringList Shelf::collections() const
@@ -213,6 +225,7 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
     // An explicit open or import can supersede a background read. A refresh
     // should neither disable the UI nor consume a user's request silently.
     const auto serial = ++loadSerial;
+    refreshing = refresh;
     if (!refresh) {
         loading = true;
         emit busyChanged();
@@ -232,6 +245,8 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
         watcher->deleteLater();
         if (serial != loadSerial)
             return;
+        refreshing = false;
+        if (refresh && result.snapshot) emit aboutToRefresh();
         if (result.snapshot) {
             const QString key = "shelf/collection/" + result.id;
             const auto current = std::ranges::find(sections, selected, &Collection::name);
@@ -263,7 +278,9 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
                     updates.removePaths(updates.files());
                 updates.addPath(QDir(folder).filePath("catalog.sqlite"));
                 // Also catch a commit between the initial read and adding the watch.
-                debounce.start();
+                refreshPending = true;
+                recheck.start();
+                refreshError.clear();
                 QSettings().setValue("lastLibrary", folder);
             }
         }
@@ -273,6 +290,7 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
         }
         if (result.snapshot) {
             emit changed();
+            if (refresh) emit refreshed();
             if (editing)
                 emit edited();
             if (!result.isbn.isEmpty() && !result.imported.isEmpty()) {
@@ -286,8 +304,13 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
                 }
             }
         }
-        if (!result.errors.isEmpty())
-            emit problem(result.errors.join('\n'));
+        // A rejected edit may have superseded a read of the winning edit.
+        if (refreshPending || (!refresh && !result.snapshot)) requestRefresh();
+        const auto message = result.errors.join('\n');
+        if (!refresh || message != refreshError) {
+            if (refresh) refreshError = message;
+            if (!message.isEmpty()) emit problem(message);
+        }
     });
     watcher->setFuture(QtConcurrent::run(&jobs, [=]() {
         Result result;

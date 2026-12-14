@@ -17,6 +17,10 @@ model {
       metadata { source 'src/main.cpp' tests 'tests/qt_stack' }
       description 'QQmlApplicationEngine loads Library.App. The Qt kit uses qmlcachegen for compiled bindings and bytecode. The separate QML type compiler is disabled.'
     }
+    instances = component 'Window activation on the KDE session bus' {
+      metadata { source 'src/desktopinstance.cpp' tests 'tests/shelf/concurrent.cpp' }
+      description 'Atomically claim one shelf per Wayland display and one reader per canonical file path before loading QML. Route repeat requests to the owner with an optional one-use xdg activation token. Process exit releases the name. MCP runs independently.'
+    }
     server = component 'Local stdio MCP' {
       metadata { source 'src/mcp.cppm' tests 'tests/mcp' }
       description 'The same executable runs without a display using --mcp [--read-only] [root]. Bind to one managed library. Six read tools in read-only mode, nine tools with editing enabled.'
@@ -84,8 +88,11 @@ model {
     curation -> lookup 'Request sources and stage cover bytes by SHA-256. Resampling is optional.'
     core -> guidance 'Refresh on creation, desktop open or explicit --refresh-instructions'
     core -> files 'Save independent cover images by digest and retain the original source for reset'
-    curation -> core 'Rechecks identity and revisions and commits the edit, generation and receipt in one SQLite transaction'
-    db -> shelf 'File changes trigger a generation check and refresh. Selection follows collection ID across renames.'
+    curation -> core 'Rechecks identity and revisions and commits the edit, generation and receipt in one SQLite transaction. File hashes and EPUB inventories run after the read snapshot closes'
+    db -> shelf 'File changes schedule a coalesced generation check with a five-second fallback. Refresh one consistent snapshot. Retain the current collection by ID and the scroll offset. Rebase drafts only when the edited fields do not conflict. Keep conflicting drafts open and guard saves by revision.'
+    app -> instances 'Resolve shelf and book launches before creating a window'
+    instances -> window 'Restore or focus an existing shelf and queue explicit library paths while busy'
+    instances -> bookWindow 'Activate the existing reader even if its launching shelf is gone'
     app -> window 'Loads the compiled QML module with Vulkan preferred'
     window -> app 'Quit once the shelf and all book windows have closed'
     app -> shelf 'Provides the library model'
@@ -93,7 +100,7 @@ model {
     app -> settings 'Reads lastLibrary when launched without a path'
     sessions = component 'Managed reader sessions' {
       metadata { source 'src/readerlaunch.cpp' tests 'tests/shelf' }
-      description 'One QProcess for each open library and file ID pair. Send activation through the input pipe and receive reading readiness asynchronously. Keep the shelf process alive while its readers are open. Closing the reader leaves the shelf window state alone.'
+      description 'One QProcess for each open managed file path. Forward the Wayland activation token for the clicked shelf. Receive reading readiness asynchronously through the child output pipe. Keep the shelf process alive while its readers are open. Closing the reader leaves the shelf window state alone.'
     }
     loose = data 'Loose local ebooks'
     looseState = data 'Reader state per file digest' {
@@ -114,15 +121,17 @@ model {
       description 'Resolve the library identity and file and open a descriptor on a worker. Subscribe to the predicted request path before sending OpenFile asynchronously with ask enabled. Handle older portals returning a different path. Only success clears New.'
     }
     shelf -> sessions 'Resolve a managed file on a worker and request its book by stable IDs'
-    sessions -> bookWindow 'Start the reader or activate the existing copy'
+    sessions -> instances 'Ask the compositor for a grant to focus the book and route repeat clicks'
+    sessions -> bookWindow 'Launch the reader with its managed identity and listen for readiness'
     sessions -> window 'Signal when the last reader exits'
     launcher -> bookWindow 'Start directly from the menu or with a local file via Open With'
+    pagination -> settings 'Recognize an exact managed path in the last known library before opening a local file. Confirm library and file identity against SQLite.'
     bookWindow -> loose 'Select a local EPUB, FB2 or MOBI file without importing it'
     pagination -> looseState 'Resolve progress on open and serialize state writes on a process-owned queue'
     bookWindow -> settings 'Remember text size and paper theme'
     bookWindow -> art 'Samples both spreads in the page-turn shader and shades the binding'
     bookWindow -> pagination 'Request pages, search text, navigate contents and reflow around a stable passage'
-    pagination -> core 'Persist completed moves and reader marks against the original library and edition'
+    pagination -> core 'Save progress and marks in short identity-checked transactions without changing shelf generation or work revisions'
     pagination -> calibre.annotations 'Compare the matching viewer record on EPUB open'
     pagination -> epub 'Read layout, direction and the text around a Calibre point locator'
     pagination -> renderer 'Batch raster requests and locate unique text anchors'
@@ -145,7 +154,7 @@ model {
     shelf -> previews 'Publishes source identities and warms the next rows in the direction of travel'
     core -> files 'Records the staged file identity and hash before rename. Rolls back only a verified, uncommitted copy.'
     core -> epub 'Reads title, author and embedded Calibre position from a staged copy'
-    core -> db 'Commits under a library write lock'
+    core -> db 'SQLite serializes short writes. Catalog edits and imports acquire the publication lock first. Reader saves yield to announced edits before taking the SQLite writer slot.'
     previews -> cache 'Reuses scaled covers and writes through an atomic file replacement'
     previews -> files 'Reads managed artwork on a cache miss'
     previews -> epub 'Requests embedded art on a cache miss'

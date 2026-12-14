@@ -77,6 +77,10 @@ Item {
     // Follow stable work IDs across refreshed snapshots. Drop hidden
     // selections so a filter change can't move books the user can't see.
     onEntriesChanged: {
+        if (entries && editor.visible && !editor.saving && subject) {
+            const current = entries.find(row => row.workId === subject.workId)
+            if (current && current.revision !== subject.revision) editor.refresh(current)
+        }
         if (!selecting || !entries) return
         anchor = -1
         const next = {}
@@ -163,6 +167,23 @@ Item {
         function selectCover(key: string, image: string) {
             cover = key
             picture = image
+        }
+        // Carry the draft to a newer revision only if no field has two
+        // different edits. The catalog still checks that revision at commit.
+        function refresh(current: var) {
+            const before = actions.subject
+            if (cover && before.coverKey !== current.coverKey) return
+            const fields = { title: titleField, author, series, sequence }
+            for (const key in fields) {
+                const draft = fields[key].text
+                if (draft !== before[key] && draft !== current[key] && before[key] !== current[key])
+                    return
+            }
+            for (const key in fields) {
+                if (fields[key].text === before[key] && before[key] !== current[key])
+                    fields[key].text = current[key]
+            }
+            actions.subject = current
         }
         onClosed: {
             saving = false

@@ -20,7 +20,8 @@ public:
 signals:
     void changed();
 private:
-    void launch(QString id, QString path, QString title, QString author, QString root, QString libraryId);
+    void launch(QString id, QString path, QString title, QString author, QString root, QString libraryId,
+                const QString &token);
     QHash<QString,QProcess *> processes;
     Shelf *shelf;
 };

@@ -1,34 +1,44 @@
 #include "readerlaunch.h"
 #include "shelf.h"
+#include "desktopinstance.h"
 
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QQuickWindow>
-#include <QSocketNotifier>
 #include <csignal>
 #include <cstdio>
-#include <unistd.h>
 
 ReaderSessions::ReaderSessions(Shelf *shelf) : shelf(shelf)
 {
-    connect(shelf,&Shelf::readerRequested,this,&ReaderSessions::launch);
+    connect(shelf,&Shelf::readerRequested,this,
+        [this](QString id, QString path, QString title, QString author, QString root, QString libraryId) {
+            DesktopInstance::withToken(this,[=,this](const QString &token) {
+                launch(id,path,title,author,root,libraryId,token);
+            });
+        });
 }
 
 void ReaderSessions::launch(QString id, QString path, QString title, QString author,
-                            QString root, QString libraryId)
+                            QString root, QString libraryId, const QString &token)
 {
-    const auto key = libraryId + "/" + id;
-    if (auto *existing = processes.value(key)) {
-        existing->write("A");
+    // Shelf::dispatch already resolved and verified the canonical path.
+    const auto key = path;
+    if (processes.contains(key)) {
+        DesktopInstance::activateBook(path,token);
         return;
     }
-    // Use inherited pipes instead of a public service. Only one argument
-    // carries the properties, so book metadata never becomes Qt options.
+    // A single argument carries the properties, so book metadata never
+    // becomes Qt options. Only the inherited pipe reports reading readiness.
     const QJsonObject book{{"path",path},{"fileId",id},{"bookTitle",title},
                            {"author",author},{"libraryRoot",root},{"libraryId",libraryId}};
     auto *child = new QProcess(this);
+    if (!token.isEmpty()) {
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_ACTIVATION_TOKEN",token);
+        child->setProcessEnvironment(environment);
+    }
     processes.insert(key,child);
     emit changed();
     child->setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -72,18 +82,6 @@ void ReaderSessions::attach(QQuickWindow *window)
     std::signal(SIGPIPE,SIG_IGN);
     auto *pipe = new ShelfPipe(window);
     connect(window,SIGNAL(read()),pipe,SLOT(ready()));
-    auto *input = new QSocketNotifier(STDIN_FILENO,QSocketNotifier::Read,window);
-    connect(input,&QSocketNotifier::activated,window,[input,window] {
-        char command;
-        if (::read(STDIN_FILENO,&command,1) != 1) {
-            input->setEnabled(false);
-            return;
-        }
-        if (command == 'A') {
-            if (window->visibility() == QWindow::Minimized) window->showNormal();
-            window->requestActivate();
-        }
-    });
 }
 
 #include "readerlaunch.moc"

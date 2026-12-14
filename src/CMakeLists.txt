@@ -12,7 +12,8 @@ qt_add_qml_module(library_motion STATIC
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Library/Motion"
     SOURCES wheelmotion.cpp wheelmotion.h)
 
-add_library(library_shelf OBJECT shelf.cpp shelf.h readerlaunch.cpp readerlaunch.h covers.cpp covers.h booklookup.cpp booklookup.h)
+add_library(library_shelf OBJECT shelf.cpp shelf.h desktopinstance.cpp desktopinstance.h
+    readerlaunch.cpp readerlaunch.h covers.cpp covers.h booklookup.cpp booklookup.h)
 qt_add_qml_module(library_reader STATIC
     URI Library.Reader
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Library/Reader"
@@ -23,6 +24,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The pinned Qt kit exposes Wayland shadow margins through QPA.
     find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT REQUIRED)
     target_link_libraries(library_reader PRIVATE Qt6::GuiPrivate)
+    target_link_libraries(library_shelf PRIVATE Qt6::GuiPrivate)
 endif()
 find_program(LIBRARY_READER_TOOL mutool NO_CACHE)
 if(LIBRARY_READER_TOOL)

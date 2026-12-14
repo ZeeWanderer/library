@@ -66,6 +66,7 @@ private:
     bool hasCoverChoices() const;
     QJsonObject coverDetails(const QString &work) const;
     void writeCover(const QString &work, const CoverImage *image);
+    void writeReaderState(const QString &fileId, const std::function<void()> &write);
     void editShelf(qint64 expectedGeneration, const std::function<bool()> &edit);
     void recordAcquisition(const QString &release, qint64 revision, const QString &file);
     struct Connection {
