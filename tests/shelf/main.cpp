@@ -1820,6 +1820,32 @@ private slots:
         QVERIFY(controls && document);
         const QRect cover = view->property("coverRect").toRect();
         QCOMPARE(view->mask().boundingRect(),cover);
+        const auto captureCover = [&](const QImage &frame, int theme) {
+            const auto dpr = frame.devicePixelRatio();
+            const auto book = frame.copy(QRect(cover.topLeft()*dpr,cover.size()*dpr));
+            QVERIFY(book.save(QStringLiteral("reader-cover-%1.png").arg(theme)));
+            const auto scale = dpr*view->property("paperScale").toReal();
+            const auto gutter = [&](int offset) {
+                return qGray(book.pixel(book.width()/2+qRound(offset*scale),qRound(49*scale)));
+            };
+            // Compare with the blank paper of this theme. Even the narrow
+            // crease should retain most of the page's brightness.
+            const int flat = gutter(42);
+            QVERIFY(gutter(0) < flat);
+            QVERIFY(gutter(0)*5 >= flat*4);
+            QVERIFY(qAbs(gutter(-12)-gutter(12)) < 5);
+            // Count coverage across the antialiased foot instead of relying
+            // on the location of a particular fractional pixel.
+            const auto foot = [&](int x) {
+                int coverage = 0;
+                const int bottom = qRound((cover.bottom()+1)*dpr);
+                for (int y=bottom-qCeil(3*scale); y<=bottom; ++y)
+                    coverage += qAlpha(frame.pixel(qRound((cover.left()+x)*dpr),y));
+                return coverage;
+            };
+            QVERIFY(foot(cover.width()/2) > foot(cover.width()/8)+100*scale);
+        };
+        captureCover(original,0);
         // The gutter ends at the paper. The cloth is raised between two
         // recessed joints, and only the bottom cut exposes the red lining.
         const auto hinge = [&](int x, int y) {
@@ -1885,12 +1911,17 @@ private slots:
         const int center = original.width()/2;
         QCOMPARE(original.copy(center-5,0,10,original.height()),directory.copy(center-5,0,10,directory.height()));
         QTest::keyClick(view,Qt::Key_Escape);
-        view->setProperty("theme",2);
-        QTest::qWait(90);
-        const auto night = view->grabWindow();
-        QVERIFY(night.save("reader-night.png"));
-        const QPoint board = (cover.topLeft()+QPoint(4,100))*night.devicePixelRatio();
-        QVERIFY(qGray(night.pixel(board)) < qGray(original.pixel(board))/2);
+        for (int theme : {1,2,3,4,5}) {
+            view->setProperty("theme",theme);
+            QTest::qWait(90);
+            const auto frame = view->grabWindow();
+            captureCover(frame,theme);
+            if (theme == 2) {
+                QVERIFY(frame.save("reader-night.png"));
+                const QPoint board = (cover.topLeft()+QPoint(4,100))*frame.devicePixelRatio();
+                QVERIFY(qGray(frame.pixel(board)) < qGray(original.pixel(board))/2);
+            }
+        }
         view->setProperty("theme",0);
         const auto start = scrub->mapToScene({12,scrub->height()/2}).toPoint();
         QTest::mousePress(view,Qt::LeftButton,{},start);

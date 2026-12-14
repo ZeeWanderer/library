@@ -357,8 +357,12 @@ Window {
         property color inkTint: palettes.current.ink
         property color stockTint: palettes.current.stock
         property color boardTint: palettes.current.board
+        property color footTint: palettes.current.boardFoot
         property color clothTint: palettes.current.cloth
         property color bindingTint: palettes.current.lining
+        property color gutterTint: palettes.current.gutter
+        property real night: palettes.current.dark ? 1 : 0
+        property real overhang: reader.full ? 0 : 0.85
         property real columns: reader.columns
         property real progress: reader.amount
         property real direction: reader.side
