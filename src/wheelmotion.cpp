@@ -21,7 +21,7 @@ double derivative(double t, double a, double b)
 }
 }
 
-WheelSegment WheelSegment::start(Sample initial, double target, double interfaceScale)
+WheelSegment WheelSegment::start(Sample initial, double target, double interfaceScale, double interval)
 {
     const double distance = target - initial.position;
     if (distance == 0)
@@ -30,6 +30,11 @@ WheelSegment WheelSegment::start(Sample initial, double target, double interface
     // Time depends on pending screen travel, independent of book size.
     const double pixels = std::abs(distance) * interfaceScale;
     double duration = std::clamp(0.2 - (pixels - 120) / 3600, 0.1, 0.2);
+    // A slow, steady wheel can report eighth-notches farther apart than
+    // the usual 200 ms ease. Leave enough of the curve for the next tick
+    // to inherit velocity. An isolated click still uses the original ease.
+    if (interval > 0 && interval <= 0.28 && pixels <= 160)
+        duration = std::clamp(1.6 * interval, duration, 0.34);
     double y1 = 0;
     if (initial.velocity * distance > 0) {
         // Preserve the incoming slope. Shorten the curve near a stop so
@@ -61,22 +66,25 @@ void WheelMotion::turn(double current, double delta, double minimum, double maxi
     const bool active = running();
     WheelSegment::Sample initial{current, 0};
     double base = current;
-    if (active && (segment.target - segment.from) * delta > 0) {
+    const bool continuing = clock.isValid() && (segment.target - segment.from) * delta > 0;
+    const double interval = continuing ? clock.nsecsElapsed() * 1e-9 : 0;
+    if (active && continuing) {
         // Sample once per event, including when multiple events arrive
         // between two frames. Reversals instead start at the visible offset.
-        initial = segment.sample(clock.nsecsElapsed() * 1e-9);
+        initial = segment.sample(interval);
         base = segment.target;
     }
     const double target = std::clamp(base + delta, minimum, maximum);
     if (active && target == segment.target)
         return; // Further ticks at a bound must not extend settling time.
 
-    segment = WheelSegment::start(initial, target, interfaceScale);
+    segment = WheelSegment::start(initial, target, interfaceScale, interval);
     if (segment.duration == 0) {
         stop();
         return;
     }
     clock.start();
+    animating = true;
     if (!active)
         emit runningChanged();
 }
@@ -85,15 +93,20 @@ double WheelMotion::advance()
 {
     const double seconds = clock.nsecsElapsed() * 1e-9;
     const auto state = segment.sample(seconds);
-    if (seconds >= segment.duration)
-        stop();
+    if (seconds >= segment.duration) {
+        // Keep the last input time across a natural stop. A drag, reversal
+        // or other explicit cancellation starts a fresh sequence.
+        animating = false;
+        emit runningChanged();
+    }
     return state.position;
 }
 
 void WheelMotion::stop()
 {
-    if (running()) {
-        clock.invalidate();
+    clock.invalidate();
+    if (animating) {
+        animating = false;
         emit runningChanged();
     }
 }

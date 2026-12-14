@@ -48,6 +48,8 @@ packages() {
     for path in CMake*Presets.json vcpkg*.json tools/configure-linux; do
         sha256sum "$path"
     done
+    # A GUI launcher may need a build-time path to the optional renderer.
+    command -v mutool || echo no-mutool
     # Include local package installations, even when the prefix is unchanged.
     local -a prefixes paths
     IFS=: read -r -a prefixes <<< "${CMAKE_PREFIX_PATH-}"

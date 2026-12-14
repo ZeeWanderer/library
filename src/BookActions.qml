@@ -93,13 +93,15 @@ Item {
         y: Math.max(5, Math.round(above ? location.y - height - 19 : location.y + 19))
         readonly property bool selected: !!actions.subject && !!actions.chosen[actions.subject.workId]
         choices: [
-            { label: "Open in reader", disabled: !actions.subject || !actions.subject.available },
+            { label: "Open in…", disabled: !actions.subject || !actions.subject.available },
             { label: "Edit book details…" },
             { label: selected ? "Deselect" : "Select", group: true },
             { label: selected && actions.count > 1 ? "Move " + actions.count + " books…" : "Move to collection…" }
-        ]
+        ].concat(actions.subject && actions.subject.epub ?
+                 [{ label: "Open in Calibre", disabled: !actions.subject.available, group: true }] : [])
         onTriggered: index => {
-            if (index === 0) actions.shelf.launch(actions.subject.fileId)
+            if (index === 0) actions.shelf.openIn(actions.subject.fileId)
+            else if (index === 4) actions.shelf.openCalibre(actions.subject.fileId)
             else if (index === 1) actions.edit(actions.subject)
             else if (index === 2) actions.toggle(actions.subject, -1, false)
             else {

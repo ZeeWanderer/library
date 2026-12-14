@@ -54,6 +54,12 @@ public:
     void shiftCollection(const QString &name, int offset, qint64 expectedGeneration);
     QList<Book> books() const;
     QString filePath(const QString &fileId) const;
+    struct Position { QString locator, timestamp; };
+    Position readingPosition(const QString &fileId) const;
+    void saveLocation(const QString &fileId, const QString &location);
+    QVariantList readerMarks(const QString &fileId) const;
+    void setReaderMark(const QString &fileId, const QString &location, const QString &kind,
+                       const QString &body, bool remove);
 
 private:
     friend class Curation;

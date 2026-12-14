@@ -6,12 +6,12 @@
       "displayName": "Linux · Qt SDK and vcpkg",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "generator": "Ninja Multi-Config",
-      "binaryDir": "${sourceDir}/research/build/${presetName}",
-      "installDir": "${sourceDir}/research/install/${presetName}",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "${sourceDir}/build/${presetName}/stage",
       "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
       "environment": {
-        "VCPKG_DOWNLOADS": "${sourceDir}/research/vcpkg/downloads",
-        "VCPKG_BINARY_SOURCES": "clear;files,${sourceDir}/research/vcpkg/archives,readwrite",
+        "VCPKG_DOWNLOADS": "${sourceDir}/build/vcpkg/downloads",
+        "VCPKG_BINARY_SOURCES": "clear;files,${sourceDir}/build/vcpkg/archives,readwrite",
         "VCPKG_DISABLE_METRICS": "1"
       },
       "cacheVariables": {
@@ -19,7 +19,7 @@
         "CMAKE_DEFAULT_BUILD_TYPE": "Release",
         "CMAKE_CROSS_CONFIGS": "all",
         "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
-        "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=${sourceDir}/research/vcpkg/buildtrees;--x-packages-root=${sourceDir}/research/vcpkg/packages"
+        "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=${sourceDir}/build/${presetName}/vcpkg/buildtrees;--x-packages-root=${sourceDir}/build/${presetName}/vcpkg/packages"
       }
     }
   ],

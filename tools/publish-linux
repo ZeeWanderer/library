@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Keep CMake products private to the selected preset. Publish completed
+# executables atomically so an existing desktop or MCP session can keep running.
+set -euo pipefail
+build=$1
+shift
+mkdir -p bin
+stage=$(mktemp -d bin/.publish.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+for name in "$@"; do
+    if [[ -L bin/$name || ! -x bin/$name ]] || ! cmp -s "$build/$name" "bin/$name"; then
+        install -m755 "$build/$name" "$stage/$name"
+        mv -Tf "$stage/$name" "bin/$name"
+    fi
+    # Both entry points select their mode via argv[0] and share one inode.
+    if [[ $name == library && ( -L bin/library-reader || ! bin/library-reader -ef bin/library ) ]]; then
+        ln bin/library "$stage/library-reader"
+        mv -Tf "$stage/library-reader" bin/library-reader
+    fi
+done

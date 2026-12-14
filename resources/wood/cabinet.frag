@@ -178,7 +178,15 @@ vec3 trim(vec2 p, float rim, float y, float face) {
         return surface(mix(vec3(238,193,125), vec3(107,60,30), t*t), n * 4.) * (1. - .37 * exp(-rim / 8.));
     }
     float band = clamp(p.y / u.header, 0., 1.);
-    float h = board(94., p.x, 0., (y < 0. ? p.y : u.extent.y - p.y) * 1.55, .65);
+    float h;
+    if (u.species == APPLE && y < 0.) {
+        // Rows 372–394 of the square scan have straight fibres running
+        // along the rail. Avoid the cross-grain streaks on the shelf plank.
+        float n = grain(.372 + p.y / 2000., p.x / 2580. + .12, .46, false);
+        h = .86 * (n + .41) + .30 * fine(vec2(p.x / 1520., p.y / 830. + .61), .37);
+    } else {
+        h = board(94., p.x, 0., (y < 0. ? p.y : u.extent.y - p.y) * 1.55, .65);
+    }
     h += .23 * fine(vec2(p.x / 1385., p.y / 460. + .345), .38);
     float v = u.species == APPLE ? appleUpright(p, rim)
                                 : grain(.65 + p.x / 1400., p.y / 1480., .55, true);

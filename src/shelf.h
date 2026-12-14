@@ -26,6 +26,7 @@ public:
     explicit Shelf(Covers *covers);
     QString selectedSection() const { return selected; }
     QString root() const { return folder; }
+    QString identity() const { return libraryId; }
     bool busy() const { return loading; }
     bool filtered() const { return !search.isEmpty(); }
     qint64 version() const { return generation; }
@@ -36,6 +37,9 @@ public:
     Q_INVOKABLE void create(const QUrl &directory, const QString &name);
     Q_INVOKABLE void add(const QList<QUrl> &files, const QString &section, bool checkIsbn = false);
     Q_INVOKABLE void launch(const QString &fileId);
+    Q_INVOKABLE void openIn(const QString &fileId);
+    Q_INVOKABLE void openCalibre(const QString &fileId);
+    Q_INVOKABLE void markOpened(const QString &fileId);
     Q_INVOKABLE void filter(const QString &section, const QString &query);
     Q_INVOKABLE void anticipate(const QStringList &keys, int width) { covers->anticipate(keys,width); }
     Q_INVOKABLE void saveCollection(const QString &original, const QString &name, qint64 snapshot);
@@ -44,6 +48,7 @@ public:
     Q_INVOKABLE void move(const QStringList &works, const QString &destination, qint64 snapshot);
     Q_INVOKABLE void editBook(const QString &work, qint64 revision, const QVariantMap &patch);
 signals:
+    void readerRequested(QString fileId, QString path, QString title, QString author, QString root, QString libraryId);
     void changed();
     void busyChanged();
     void edited();
@@ -54,6 +59,8 @@ private:
     void load(QString path, bool create, QList<QUrl> files = {}, QString section = {}, bool refresh = false,
               Edit edit = {}, bool checkIsbn = false);
     void patch(const QString &tool, QJsonObject arguments);
+    enum class Destination { Default, Chooser, Calibre };
+    void dispatch(const QString &fileId, Destination destination);
     void updateNewBooks(const QString &openedWork = {});
     Covers *covers;
     BookLookup editor;

@@ -1,6 +1,7 @@
 # Keep the paths beneath qrc:/resources/ identical to the source tree.
 # Fixed radii and slice widths are in logical points in the SVG view boxes.
 set(artwork
+    icons/library-reader.svg
     book/binding.svg book/shadow.svg
     book/selection-checkmark.svg book/selection-checkmark-fine.svg
     book/new-banner.svg book/new-banner-fine.svg
@@ -15,4 +16,5 @@ qt_add_resources(library_shelf artwork PREFIX "/resources"
     BASE "${CMAKE_CURRENT_LIST_DIR}" FILES ${artwork})
 qt_add_shaders(library_shelf cabinet PREFIX "/resources"
     BASE "${CMAKE_CURRENT_LIST_DIR}" GLSL "300 es,330"
-    FILES "${CMAKE_CURRENT_LIST_DIR}/wood/cabinet.frag")
+    FILES "${CMAKE_CURRENT_LIST_DIR}/wood/cabinet.frag"
+          "${CMAKE_CURRENT_LIST_DIR}/reader/page-turn.frag")

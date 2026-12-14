@@ -308,6 +308,55 @@ QString Catalog::filePath(const QString &fileId) const
     return q.next() ? checkedFile(fileId, q.value(0).toString()) : QString{};
 }
 
+Catalog::Position Catalog::readingPosition(const QString &fileId) const
+{
+    auto q = query("SELECT locator,observed_at FROM progress WHERE file_id=? AND source IN "
+                   "('library','embedded','viewer','legacy-cfi') "
+                   "ORDER BY julianday(observed_at) DESC,source LIMIT 1",{fileId});
+    return q.next() ? Position{q.value(0).toString(),q.value(1).toString()} : Position{};
+}
+
+void Catalog::saveLocation(const QString &fileId, const QString &location)
+{
+    if (mode != Access::Desktop || location.isEmpty())
+        fail("Cannot save this reading position.");
+    checkIdentity();
+    if (filePath(fileId).isEmpty()) fail("The book is no longer available.");
+    // A reread can move backwards. Preserve every other source independently.
+    query("INSERT INTO progress(file_id,source,locator,observed_at) VALUES (?,'library',?,?) "
+          "ON CONFLICT(file_id,source) DO UPDATE SET "
+          "locator=excluded.locator,observed_at=excluded.observed_at",
+          {fileId, location,
+           QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)});
+}
+
+QVariantList Catalog::readerMarks(const QString &fileId) const
+{
+    QVariantList marks;
+    if (!query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reader_mark'").next()) return marks;
+    auto q = query("SELECT locator,kind,body FROM reader_mark WHERE file_id=? ORDER BY rowid",{fileId});
+    while (q.next())
+        marks << QVariantMap{{"location",q.value(0)},{"kind",q.value(1)},{"label",q.value(2)}};
+    return marks;
+}
+
+void Catalog::setReaderMark(const QString &fileId, const QString &location, const QString &kind,
+                            const QString &body, bool remove)
+{
+    if (mode != Access::Desktop || location.isEmpty() || (kind != "bookmark" && kind != "note"))
+        fail("Invalid reading mark.");
+    checkIdentity();
+    if (filePath(fileId).isEmpty()) fail("The book is no longer available.");
+    query("CREATE TABLE IF NOT EXISTS reader_mark (file_id TEXT NOT NULL REFERENCES book_file,"
+          "locator TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,"
+          "PRIMARY KEY(file_id, locator, kind)) STRICT");
+    if (remove)
+        query("DELETE FROM reader_mark WHERE file_id=? AND locator=? AND kind=?",{fileId,location,kind});
+    else
+        query("INSERT INTO reader_mark VALUES(?,?,?,?) ON CONFLICT(file_id,locator,kind) "
+              "DO UPDATE SET body=excluded.body",{fileId,location,kind,body.left(8000)});
+}
+
 QString Catalog::importFile(const Import &request, QString *isbn)
 {
     if (mode != Access::Desktop)

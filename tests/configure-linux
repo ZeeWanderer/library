@@ -14,7 +14,7 @@ export CMAKE_PREFIX_PATH="$PWD/local" PKG_CONFIG_PATH="$PWD/pc"
 export CXX="$PWD/compiler"
 mkdir -p tools kit/lib local/lib/cmake pc vcpkg/scripts/buildsystems
 cp "$source_dir/Makefile" .
-cp "$source_dir/tools/configure-linux" tools/
+cp "$source_dir"/tools/{configure,publish}-linux tools/
 printf '#!/bin/bash\nexec c++ "$@"\n' >compiler
 chmod +x compiler
 echo '{}' >vcpkg.json
@@ -23,7 +23,7 @@ cat >CMakePresets.json <<'JSON'
 {
   "version": 5,
   "configurePresets": [{
-    "name":"linux","generator":"Ninja Multi-Config","binaryDir":"${sourceDir}/research/build/linux",
+    "name":"linux","generator":"Ninja Multi-Config","binaryDir":"${sourceDir}/build/linux",
     "cacheVariables":{"CMAKE_CONFIGURATION_TYPES":"Release;Debug","CMAKE_CROSS_CONFIGS":"all"}
   }],
   "buildPresets": [{"name":"linux","configurePreset":"linux"}]
@@ -33,11 +33,12 @@ cat >CMakeLists.txt <<'CMAKE'
 cmake_minimum_required(VERSION 3.24)
 project(Fixture NONE)
 file(APPEND "${CMAKE_SOURCE_DIR}/count" "configured\n")
-set(output "${CMAKE_BINARY_DIR}/$<CONFIG>/library$<$<CONFIG:Debug>:d>")
+set(output "${CMAKE_BINARY_DIR}/bin/library$<$<CONFIG:Debug>:d>")
 add_custom_command(OUTPUT "${output}" COMMAND "${CMAKE_COMMAND}" -E copy
     "${CMAKE_SOURCE_DIR}/sample" "${output}" DEPENDS sample)
-add_custom_target(build_sample ALL DEPENDS "${output}")
+add_custom_target(library ALL DEPENDS "${output}")
 file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library\n")
+file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library-reader.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library-reader --reader %f\n")
 install(FILES "${output}" DESTINATION bin)
 CMAKE
 
@@ -52,18 +53,32 @@ check() {
 check 1 install creation
 test ! -e bin/libraryd
 test ! -e install/bin/libraryd
-test bin/library -ef research/build/linux/Release/library
+test -x bin/library
+test ! -L bin/library
+cmp bin/library build/linux/bin/library
+test ! -e research
+# Simulate an obsolete checkout symlink and verify that publishing is atomic.
+ln -sfnT ../unavailable bin/library
 check 1 build both
-test bin/libraryd -ef research/build/linux/Debug/libraryd
+test -x bin/libraryd
+test ! -L bin/libraryd
+test ! -L bin/library
+test ! -L bin/library-reader
+cmp bin/libraryd build/linux/bin/libraryd
+before=$(stat -c '%i' bin/library)
 check 1 build unchanged
+test "$(stat -c '%i' bin/library)" = "$before"
 check 1 desktop launcher
 grep -Fx "Exec=$PWD/bin/library" "$XDG_DATA_HOME/applications/library.desktop"
+grep -Fx "Exec=$PWD/bin/library-reader --reader %f" "$XDG_DATA_HOME/applications/library-reader.desktop"
+test bin/library-reader -ef bin/library
 # Keep initial installation and edit distinct on filesystems with coarse mtimes.
 touch -t 200001010000 install/bin/library
 echo 'changed' >sample
 check 1 install source-edit
 cmp sample install/bin/library
 cmp sample bin/library
+cmp sample bin/library-reader
 grep -Fx original bin/libraryd
 check 1 debug debug-only
 cmp sample bin/libraryd
@@ -71,6 +86,7 @@ test ! -e install/bin/libraryd
 echo 'both' >sample
 check 1 build both-updated
 cmp sample bin/library
+cmp sample bin/library-reader
 cmp sample bin/libraryd
 echo 'v1' >pc/foo.pc
 check 2 build pkgconfig
@@ -80,8 +96,8 @@ echo 'v3' >kit/lib/fixture.so
 check 4 build qt-kit
 echo '{"name":"example"}' >vcpkg.json
 check 5 build manifest
-mkdir -p research/build/linux/vcpkg_installed/x64-linux/include
-touch research/build/linux/vcpkg_installed/x64-linux/include/example.h
+mkdir -p build/linux/vcpkg_installed/x64-linux/include
+touch build/linux/vcpkg_installed/x64-linux/include/example.h
 check 6 install vcpkg-header
 echo '# updated executable' >>compiler
 check 7 install compiler
@@ -95,9 +111,20 @@ sed -i '$d' CMakeLists.txt
 # Count the failed run as well as the retry.
 check 10 install recovery
 check 10 install unchanged
-mkdir -p research/build/linux/vcpkg_installed/x64-linux/debug/lib
-touch research/build/linux/vcpkg_installed/x64-linux/debug/lib/debug.a
+mkdir -p build/linux/vcpkg_installed/x64-linux/debug/lib
+touch build/linux/vcpkg_installed/x64-linux/debug/lib/debug.a
 check 11 build debug-library
 check 11 build unchanged
-rm research/build/linux/build-Debug.ninja
+rm build/linux/build-Debug.ninja
 check 12 build missing-debug-rules
+mkdir -p reader-bin
+printf '#!/bin/sh\nexit 0\n' >reader-bin/mutool
+chmod +x reader-bin/mutool
+PATH="$PWD/reader-bin:$PATH" check 13 build renderer-path
+check 14 build renderer-removed
+test ! -e research
+# The published programs must survive disposal of the entire build tree.
+mv build old-build
+cmp sample bin/library
+cmp sample bin/libraryd
+cmp sample bin/library-reader

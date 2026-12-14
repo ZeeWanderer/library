@@ -7,6 +7,7 @@ module;
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QUrl>
+#include <QRegularExpression>
 #include <QXmlStreamReader>
 #include <memory>
 #include <limits>
@@ -18,6 +19,10 @@ export module library.epub;
 export struct Publication {
     QString title, author, locator, timestamp, isbn;
     QByteArray cover;
+    QStringList spine;
+    bool rightToLeft = false;
+    bool fixedLayout = false;
+    bool singlePages = false;
 };
 
 namespace {
@@ -91,7 +96,14 @@ void readProgress(const QByteArray &data, Publication &book)
 }
 }
 
-export Publication readEpub(const QString &path, bool withCover = false)
+export Publication calibreAnnotations(const QByteArray &json)
+{
+    Publication book;
+    readProgress("encoding=json+base64:" + json.toBase64(),book);
+    return book;
+}
+
+export Publication readEpub(const QString &path, bool withCover = false, bool withSpine = false)
 {
     Archive archive(zip_open(QFile::encodeName(path), ZIP_RDONLY, nullptr), zip_discard);
     if (!archive)
@@ -112,7 +124,7 @@ export Publication readEpub(const QString &path, bool withCover = false)
     QXmlStreamReader xml(member(archive.get(), package));
     QString coverId, cover;
     bool ambiguous = false;
-    QHash<QString, QString> images;
+    QHash<QString, QString> images, manifest;
     while (!xml.atEnd()) {
         xml.readNext();
         if (!xml.isStartElement())
@@ -123,6 +135,16 @@ export Publication readEpub(const QString &path, bool withCover = false)
             book.title = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
         else if (name == u"creator" && book.author.isEmpty())
             book.author = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
+        else if (withSpine && name == u"item")
+            manifest.insert(attrs.value("id").toString(),attrs.value("href").toString());
+        else if (withSpine && name == u"itemref")
+            book.spine << attrs.value("idref").toString();
+        else if (name == u"spine")
+            book.rightToLeft = attrs.value("page-progression-direction") == u"rtl";
+        else if (name == u"meta" && attrs.value("property") == u"rendition:layout")
+            book.fixedLayout = xml.readElementText().trimmed() == "pre-paginated";
+        else if (name == u"meta" && attrs.value("property") == u"rendition:spread")
+            book.singlePages = xml.readElementText().trimmed() == "none";
         else if (name == u"identifier" && xml.namespaceUri() == u"http://purl.org/dc/elements/1.1/") {
             auto scheme = attrs.value("http://www.idpf.org/2007/opf","scheme");
             if (scheme.isEmpty()) scheme = attrs.value("scheme");
@@ -146,6 +168,11 @@ export Publication readEpub(const QString &path, bool withCover = false)
     if (ambiguous) book.isbn.clear();
     if (xml.hasError())
         throw std::runtime_error("The EPUB package document could not be read.");
+    for (auto &entry : book.spine) {
+        const QUrl url(manifest.value(entry));
+        entry = url.isEmpty() || !url.isRelative() ? QString{} :
+            QDir::cleanPath(package.left(package.lastIndexOf('/') + 1) + url.path(QUrl::FullyDecoded));
+    }
     if (withCover) {
         if (cover.isEmpty() && !coverId.isEmpty())
             cover = images.value(coverId);
@@ -160,6 +187,75 @@ export Publication readEpub(const QString &path, bool withCover = false)
         readProgress(member(archive.get(), "META-INF/calibre_bookmarks.txt"), book);
     }
     return book;
+}
+
+// Resolve a simple Calibre text CFI to context on both sides of the cursor.
+// UTF-16 offsets are counted before normalizing spaces. Unsupported range,
+// media and escaped forms stay intact in the catalog rather than being guessed.
+export struct TextAnchor {
+    QString before, after;
+    int section = 0; // one-based spine item
+};
+
+export QString readingText(QStringView source)
+{
+    QString result;
+    for (const auto c : source)
+        if (c.isLetterOrNumber()) result += c;
+    return result;
+}
+
+export TextAnchor epubAnchor(const QString &path, const Publication &book, QString cfi)
+{
+    if (cfi.size() > 2048 || cfi.contains('^')) return {};
+    static const QRegularExpression assertion(R"(\[[^\[\]]*\])");
+    static const QRegularExpression point(R"(^epubcfi\(/6/(\d+)!((?:/\d+)+):(\d+)\)$)");
+    // Calibre stores a flattened spine step followed by the HTML root.
+    // Standard package CFIs instead cross the itemref with an indirection.
+    static const QRegularExpression calibre(R"(^epubcfi\(/(\d+)/2((?:/\d+)+):(\d+)\)$)");
+    auto match = point.match(cfi.remove(assertion));
+    if (!match.hasMatch()) match = calibre.match(cfi);
+    if (!match.hasMatch()) return {};
+    const int step = match.captured(1).toInt();
+    if (step < 2 || step % 2 || step/2 > book.spine.size()) return {};
+    const QString target = match.captured(2);
+    bool ok;
+    const auto offset = match.captured(3).toInt(&ok);
+    if (!ok) return {};
+    const QString file = book.spine.at(step/2-1);
+    Archive archive(zip_open(QFile::encodeName(path),ZIP_RDONLY,nullptr),zip_discard);
+    if (!archive || file.isEmpty()) return {};
+    QXmlStreamReader xml(member(archive.get(),file));
+    struct Element { QString path; int children = 0; };
+    QList<Element> elements;
+    QString contents;
+    qsizetype cursor = -1;
+    int matched = 0;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isStartElement()) {
+            if (elements.size() > 128) return {};
+            QString node;
+            if (!elements.isEmpty()) {
+                auto &parent = elements.last();
+                node = parent.path + "/" + QString::number(2 * ++parent.children);
+            }
+            elements.append(Element{node});
+        } else if (xml.isEndElement() && !elements.isEmpty()) {
+            elements.removeLast();
+        } else if (xml.isCharacters() && !elements.isEmpty() && elements.last().path.startsWith("/4")) {
+            const auto &parent = elements.last();
+            if (parent.path + "/" + QString::number(2*parent.children + 1) == target) {
+                if (cursor < 0) cursor = contents.size() + offset;
+                matched += xml.text().size();
+            }
+            contents += xml.text();
+            if (contents.size() > 8*1024*1024) return {};
+        }
+    }
+    if (xml.hasError() || cursor < 0 || offset > matched) return {};
+    return {readingText(QStringView(contents).left(cursor).right(360)).right(160),
+            readingText(QStringView(contents).sliced(cursor).left(360)).left(160),step/2};
 }
 
 // Inventory central-directory records without expanding every illustration.

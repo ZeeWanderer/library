@@ -1,5 +1,6 @@
-/research/
 /.context/
+/.deps/
+/bin/
+/build/
+/research/
 /CMakeUserPresets.json
-/bin/library
-/bin/libraryd

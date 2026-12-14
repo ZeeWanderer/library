@@ -1,7 +1,12 @@
 #include "shelf.h"
 #include "curation.h"
 
-#include <QDesktopServices>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusUnixFileDescriptor>
+#include <QFileInfo>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QProcess>
@@ -80,6 +85,7 @@ QVariantList Shelf::entriesFor(const QString &section) const
                                   {"coverKey",book.coverKey},{"customCover",book.customCover},
                                   {"originalCoverKey",book.originalCoverKey},
                                   {"series",book.series},{"sequence",book.sequence},
+                                  {"epub",book.path.endsWith(".epub",Qt::CaseInsensitive)},
                                   {"available",!book.path.isEmpty()},{"isNew",newBooks.contains(book.workId)}});
     }
     return result;
@@ -314,7 +320,7 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
     }));
 }
 
-static bool openReader(const QString &path)
+static bool openCalibreViewer(const QString &path)
 {
 #ifdef Q_OS_LINUX
     // Calibre keys its external annotations by filename. Give the viewer the
@@ -336,29 +342,129 @@ static bool openReader(const QString &path)
             return true;
     }
 #endif
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    return false;
 }
 
-void Shelf::launch(const QString &fileId)
+// The portal may send Response before its method reply reaches us. Subscribe
+// using the prescribed handle_token path first, then support older portals
+// that assigned their own request path.
+class ReaderChooser : public QObject {
+    Q_OBJECT
+public:
+    ReaderChooser(Shelf *owner, const QString &fileId)
+        : QObject(owner), shelf(owner), id(fileId), library(owner->identity()) {}
+
+    void show(const QDBusUnixFileDescriptor &fd, bool writable)
+    {
+        const QString token = "library_" + QUuid::createUuid().toString(QUuid::Id128);
+        const QString sender = bus.baseService().mid(1).replace('.','_');
+        if (!bus.isConnected() || !subscribe("/org/freedesktop/portal/desktop/request/"+sender+"/"+token))
+            return failed();
+        auto message = QDBusMessage::createMethodCall(service,"/org/freedesktop/portal/desktop",
+                                                       "org.freedesktop.portal.OpenURI","OpenFile");
+        message << QString{} << QVariant::fromValue(fd)
+                << QVariantMap{{"ask",true},{"writable",writable},{"handle_token",token}};
+        auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(message),this);
+        connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,watcher] {
+            QDBusPendingReply<QDBusObjectPath> reply = *watcher;
+            watcher->deleteLater();
+            if (reply.isError() || (reply.value().path() != request && !subscribe(reply.value().path())))
+                failed();
+        });
+    }
+
+private slots:
+    void response(uint status, const QVariantMap &)
+    {
+        if (status == 0 && shelf->identity() == library) shelf->markOpened(id);
+        if (status > 1) return failed();
+        deleteLater();
+    }
+private:
+    bool subscribe(const QString &path)
+    {
+        if (!request.isEmpty())
+            bus.disconnect(service,request,interface,"Response",this,SLOT(response(uint,QVariantMap)));
+        request = path;
+        return bus.connect(service,path,interface,"Response",this,SLOT(response(uint,QVariantMap)));
+    }
+    void failed()
+    {
+        if (shelf->identity() == library) emit shelf->problem("Could not open the KDE application chooser.");
+        deleteLater();
+    }
+    Shelf *shelf;
+    QString id, library, request;
+    const QString service = "org.freedesktop.portal.Desktop";
+    const QString interface = "org.freedesktop.portal.Request";
+    QDBusConnection bus = QDBusConnection::sessionBus();
+};
+
+void Shelf::launch(const QString &fileId) { dispatch(fileId,Destination::Default); }
+void Shelf::openIn(const QString &fileId) { dispatch(fileId,Destination::Chooser); }
+void Shelf::openCalibre(const QString &fileId) { dispatch(fileId,Destination::Calibre); }
+
+void Shelf::markOpened(const QString &fileId)
 {
-    try {
-        Catalog catalog(folder);
-        if (catalog.id() == libraryId) {
-            const auto path = catalog.filePath(fileId);
-            if (!path.isEmpty() && openReader(path)) {
-                // External viewers have no reliable book-close callback.
-                for (const auto &book : std::as_const(books)) {
-                    if (book.fileId == fileId && newBooks.contains(book.workId)) {
-                        updateNewBooks(book.workId);
-                        emit changed();
-                        break;
-                    }
-                }
-                return;
-            }
+    for (const auto &book : std::as_const(books)) {
+        if (book.fileId == fileId && newBooks.contains(book.workId)) {
+            updateNewBooks(book.workId);
+            emit changed();
+            break;
         }
-        emit problem("Could not open the book. Check the library and the default reader.");
-    } catch (const std::exception &e) {
-        emit problem(QString::fromUtf8(e.what()));
     }
 }
+
+void Shelf::dispatch(const QString &fileId, Destination destination)
+{
+    // A busy SQLite file can wait for seconds. Resolve the edition, open
+    // its descriptor and locate any external viewer away from the event loop.
+    struct Result {
+        QString path, error;
+        QDBusUnixFileDescriptor descriptor;
+        bool writable = false;
+    };
+    const QString root = folder, library = libraryId;
+    auto *watcher = new QFutureWatcher<Result>(this);
+    connect(watcher,&QFutureWatcher<Result>::finished,this,[=,this] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (library != libraryId || root != folder) return;
+        if (!result.error.isEmpty()) return emit problem(result.error);
+        if (destination == Destination::Calibre) return markOpened(fileId);
+        if (result.descriptor.isValid())
+            return (new ReaderChooser(this,fileId))->show(result.descriptor,result.writable);
+        for (const auto &book : std::as_const(books)) {
+            if (book.fileId == fileId)
+                return emit readerRequested(fileId,result.path,book.title,book.author,root,library);
+        }
+        emit problem("The book is no longer in this library.");
+    });
+    watcher->setFuture(QtConcurrent::run(&jobs,[=] {
+        Result result;
+        try {
+            Catalog catalog(root,Catalog::Access::ReadOnly,library);
+            result.path = catalog.filePath(fileId);
+            if (result.path.isEmpty()) {
+                result.error = "Could not open the book. Check the library and the reader.";
+            } else if (destination == Destination::Calibre) {
+                if (!openCalibreViewer(result.path))
+                    result.error = "Could not launch Calibre. Choose Open in… to use another reader.";
+            } else {
+                const auto format = QFileInfo(result.path).suffix().toLower();
+                if (destination == Destination::Default &&
+                    (format == "epub" || format == "fb2" || format == "mobi")) return result;
+                QFile file(result.path);
+                result.writable = file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly);
+                if (result.writable || file.open(QIODevice::ReadOnly))
+                    result.descriptor.setFileDescriptor(file.handle());
+                if (!result.descriptor.isValid()) result.error = "Could not open the book for the KDE chooser.";
+            }
+        } catch (const std::exception &e) {
+            result.error = QString::fromUtf8(e.what());
+        }
+        return result;
+    }));
+}
+
+#include "shelf.moc"

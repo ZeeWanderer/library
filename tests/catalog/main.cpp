@@ -38,6 +38,22 @@ void execute(const QString &root, const QString &sql, int expectedCount = -1)
 class CatalogTest final : public QObject {
     Q_OBJECT
 private slots:
+    void textLocation()
+    {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("points.epub");
+        writeNovel(path);
+        const auto book = readEpub(path,false,true);
+        const auto native = epubAnchor(path,book,"epubcfi(/6/2/4/4/1:21)");
+        const auto standard = epubAnchor(path,book,"epubcfi(/6/6[c3]!/4/4/1:21)");
+        QVERIFY(native.before.startsWith("Chapter3Bynoon"));
+        QCOMPARE(native.before,standard.before);
+        QCOMPARE(native.after,standard.after);
+        QVERIFY(epubAnchor(path,book,"epubcfi(/6/2/4/4/1:5000)").before.isEmpty());
+        QVERIFY(epubAnchor(path,book,"epubcfi(/24/2/4/4/1:2)").before.isEmpty());
+        QVERIFY(epubAnchor(path,book,"epubcfi(/3/2/4/4/1:2)").before.isEmpty());
+    }
+
     void guidanceUpgrade()
     {
         QTemporaryDir temp;

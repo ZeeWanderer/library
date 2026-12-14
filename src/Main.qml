@@ -24,9 +24,15 @@ ApplicationWindow {
     font.pixelSize: 14
     palette.highlight: "#905537"
 
-    // Closing our only window must also end the process if a Qt quit lock
-    // inhibits automatic last-window shutdown. Finish the close event first.
-    onClosing: (event) => { if (event.accepted) Qt.callLater(Qt.quit) }
+    property var sessions: null
+    function quitIfEmpty() {
+        if (!visible && (!sessions || sessions.empty)) Qt.quit()
+    }
+    onClosing: event => { if (event.accepted) Qt.callLater(quitIfEmpty) }
+    Connections {
+        target: win.sessions
+        function onChanged() { Qt.callLater(win.quitIfEmpty) }
+    }
 
     Core.Settings {
         id: display

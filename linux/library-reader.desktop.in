@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Library Reader
+Comment=Read EPUB, FB2 and MOBI books without importing them
+Type=Application
+Exec="@reader_exec@" --reader %f
+Icon=@reader_icon@
+StartupWMClass=library-reader
+Categories=Office;Viewer;
+MimeType=application/epub+zip;application/x-fictionbook+xml;application/x-mobipocket-ebook;
+Keywords=Books;EPUB;Reading;
+StartupNotify=true
+Terminal=false

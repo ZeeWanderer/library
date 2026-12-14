@@ -12,7 +12,7 @@ Item {
     readonly property int thickness: 6
     readonly property int inset: visible ? thickness : 0
     // The side walls leave room for a wider grip than the visible wood.
-    readonly property int grip: 12
+    property int grip: 12
 
     component Handle: MouseArea {
         required property int modelData
