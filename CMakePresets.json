@@ -1,0 +1,32 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {
+      "name": "linux",
+      "displayName": "Linux · Qt SDK and vcpkg",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "generator": "Ninja Multi-Config",
+      "binaryDir": "${sourceDir}/research/build/${presetName}",
+      "installDir": "${sourceDir}/research/install/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "environment": {
+        "VCPKG_DOWNLOADS": "${sourceDir}/research/vcpkg/downloads",
+        "VCPKG_BINARY_SOURCES": "clear;files,${sourceDir}/research/vcpkg/archives,readwrite",
+        "VCPKG_DISABLE_METRICS": "1"
+      },
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Release;Debug",
+        "CMAKE_DEFAULT_BUILD_TYPE": "Release",
+        "CMAKE_CROSS_CONFIGS": "all",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
+        "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=${sourceDir}/research/vcpkg/buildtrees;--x-packages-root=${sourceDir}/research/vcpkg/packages"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "linux", "configurePreset": "linux" }
+  ],
+  "testPresets": [
+    { "name": "linux", "configurePreset": "linux", "configuration": "Release", "output": { "outputOnFailure": true } }
+  ]
+}

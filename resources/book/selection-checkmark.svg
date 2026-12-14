@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="29" height="29" viewBox="0 0 29 29">
+  <defs>
+    <radialGradient id="shadow">
+      <stop offset=".69" stop-opacity=".40"/>
+      <stop offset=".76" stop-opacity=".25"/>
+      <stop offset=".82" stop-opacity=".125"/>
+      <stop offset=".87" stop-opacity=".06"/>
+      <stop offset=".92" stop-opacity=".022"/>
+      <stop offset="1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glaze" gradientUnits="userSpaceOnUse" x2="0" y1="4" y2="14">
+      <stop stop-color="#8398ea"/>
+      <stop offset="1" stop-color="#5773e2"/>
+    </linearGradient>
+  </defs>
+  <circle cx="14.5" cy="14.5" r="15.5" fill="url(#shadow)"/>
+  <circle cx="14.5" cy="13.5" r="11.5" fill="white"/>
+  <circle cx="14.5" cy="13.5" r="9.5" fill="#3759dd"/>
+  <!-- At 1× the reflection is shallower and extends a pixel farther down. -->
+  <path fill="url(#glaze)" d="M5.021 14.13A9.5 9.5 0 1 1 23.979 14.13A38 38 0 0 0 5.021 14.13Z"/>
+  <path fill="white" d="M8.28 14.82L10.06 12.49 13.32 15.11 17.96 7.8 20.44 9.55 13.97 19.25Z"/>
+</svg>

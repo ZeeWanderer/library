@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="29" height="30" viewBox="0 0 29 30">
+  <defs>
+    <linearGradient id="well" x2="0" y2="1">
+      <stop stop-color="#522c07" stop-opacity=".63"/>
+      <stop offset=".05" stop-color="#582e06" stop-opacity=".631"/>
+      <stop offset=".06" stop-color="#7d440d" stop-opacity=".545"/>
+      <stop offset=".24" stop-color="#8b5118" stop-opacity=".527"/>
+      <stop offset=".5" stop-color="#9f6a29" stop-opacity=".51"/>
+      <stop offset=".76" stop-color="#b27d3a" stop-opacity=".493"/>
+      <stop offset="1" stop-color="#bb8740" stop-opacity=".483"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x2="0" y2="29">
+      <stop stop-opacity=".69"/>
+      <stop offset=".026" stop-opacity=".45"/>
+      <stop offset=".12" stop-opacity=".37"/>
+      <stop offset=".45" stop-opacity=".29"/>
+      <stop offset=".9" stop-opacity=".18"/>
+      <stop offset="1" stop-opacity=".17"/>
+    </linearGradient>
+    <linearGradient id="light" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset="1" stop-color="white" stop-opacity=".18"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#light)" d="M0 14.5a14.5 15.5 0 0 0 29 0a14.5 14.5 0 0 1-29 0"/>
+  <circle cx="14.5" cy="14.5" r="14.5" fill="url(#well)"/>
+  <circle cx="14.5" cy="14.5" r="14" fill="none" stroke="url(#rim)"/>
+</svg>

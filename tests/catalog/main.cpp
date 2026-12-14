@@ -1,0 +1,523 @@
+#include "catalog.h"
+#include "../epub_fixture.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QTest>
+#include <cstdlib>
+
+import library.epub;
+
+static Import releaseImport(const QString &source)
+{
+    return {source, "Fantasy", {}, "next", 3};
+}
+
+void execute(const QString &root, const QString &sql, int expectedCount = -1)
+{
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "test");
+        db.setDatabaseName(root + "/catalog.sqlite");
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec(sql));
+        if (expectedCount >= 0) {
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(), expectedCount);
+        }
+        q.finish();
+        db.close();
+    }
+    QSqlDatabase::removeDatabase("test");
+}
+
+class CatalogTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void interruptedPublication_data()
+    {
+        QTest::addColumn<bool>("published");
+        QTest::addColumn<bool>("committed");
+        QTest::newRow("before-rename") << false << false;
+        QTest::newRow("before-commit") << true << false;
+        QTest::newRow("after-commit") << true << true;
+    }
+
+    void interruptedPublication()
+    {
+        QFETCH(bool, published);
+        QFETCH(bool, committed);
+        QTemporaryDir temp;
+        const auto root = temp.filePath("import.library");
+        const auto source = temp.filePath("book.epub");
+        const auto marker = root + "/.publish-pending.json";
+        const auto library = Catalog::create(root);
+        writeBook(source);
+        execute(root, "INSERT INTO pending_release VALUES ('next','Сонце',3)");
+        QFile unrelated(root + "/.import-other");
+        QVERIFY(unrelated.open(QFile::WriteOnly));
+        QCOMPARE(unrelated.write("busy"), 4);
+        unrelated.close();
+        QByteArray record;
+        QString fileId, target;
+        {
+            // An open read transaction permits BEGIN IMMEDIATE and the
+            // rename, but holds the writer at COMMIT in rollback journal mode.
+            auto reader = QSqlDatabase::addDatabase("QSQLITE", "snapshot");
+            reader.setDatabaseName(root + "/catalog.sqlite");
+            QVERIFY(reader.open());
+            QVERIFY(reader.transaction());
+            QSqlQuery snapshot(reader);
+            QVERIFY(snapshot.exec("SELECT id FROM library") && snapshot.next());
+            snapshot.finish();
+            QProcess child;
+            child.start(QCoreApplication::applicationFilePath(), {"--publish", root, source});
+            QVERIFY(child.waitForStarted());
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(marker), 2000);
+            QFile pending(marker);
+            QVERIFY(pending.open(QFile::ReadOnly));
+            record = pending.readAll();
+            pending.close();
+            fileId = QJsonDocument::fromJson(record).object()["file"].toString();
+            QVERIFY(!fileId.isEmpty());
+            target = root + "/books/" + fileId.left(2) + "/" + fileId + ".epub";
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(target), 1000);
+            if (committed) {
+                QVERIFY(reader.rollback());
+                QVERIFY(child.waitForFinished(5000));
+                QCOMPARE(child.exitCode(), 0);
+                // Restore the exact record as if the process died between
+                // SQLite's commit and unlinking the record.
+                QVERIFY(pending.open(QFile::WriteOnly));
+                QCOMPARE(pending.write(record), record.size());
+                pending.close();
+            } else {
+                child.kill();
+                QVERIFY(child.waitForFinished(3000));
+                QCOMPARE(child.exitStatus(), QProcess::CrashExit);
+                QVERIFY(reader.rollback());
+            }
+        }
+        QSqlDatabase::removeDatabase("snapshot");
+        auto data = QJsonDocument::fromJson(record).object();
+        if (!published) {
+            // Reconstruct the pre-rename state without changing the inode.
+            const auto stage = root + "/" + data["stage"].toString();
+            QVERIFY(QFile::rename(target, stage));
+            target = stage;
+        }
+        const auto request = releaseImport(source);
+        {
+            Catalog readOnly(root, Catalog::Access::ReadOnly);
+            QCOMPARE(readOnly.generation(), int(committed));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, readOnly.importFile(request));
+        }
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, (Catalog{root, Catalog::Access::Desktop, "another"}));
+        if (!committed) {
+            QFile pending(marker);
+            data["library"] = "another";
+            QVERIFY(pending.open(QFile::WriteOnly));
+            QVERIFY(pending.write(QJsonDocument(data).toJson()) > 0);
+            pending.close();
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, Catalog{root});
+            QVERIFY(QFileInfo::exists(marker));
+            QVERIFY(pending.open(QFile::WriteOnly));
+            QCOMPARE(pending.write(record), record.size());
+            pending.close();
+        }
+        QFile copy(target);
+        QVERIFY(copy.open(QFile::ReadWrite));
+        const auto original = copy.readAll();
+        QVERIFY(!original.isEmpty());
+        if (committed) {
+            // A reader might have updated the published EPUB already.
+            QCOMPARE(copy.write("changed"), 7);
+            copy.close();
+        } else {
+            // Same inode and length, different bytes. Recovery must stop.
+            QVERIFY(copy.seek(0));
+            QCOMPARE(copy.write("!"), 1);
+            QVERIFY(copy.flush());
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, Catalog{root});
+            QVERIFY(QFileInfo::exists(target));
+            QVERIFY(copy.seek(0));
+            QCOMPARE(copy.write(original.left(1)), 1);
+            copy.close();
+            // A byte-identical replacement still belongs to someone else.
+            QVERIFY(QFile::rename(target, target + ".original"));
+            QVERIFY(QFile::copy(source, target));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, Catalog{root});
+            QVERIFY(QFile::remove(target));
+            QVERIFY(QFile::rename(target + ".original", target));
+        }
+        QVERIFY(QFileInfo::exists(marker));
+        Catalog reopened(root);
+        QCOMPARE(reopened.id(), library);
+        QCOMPARE(reopened.generation(), int(committed));
+        QCOMPARE(QFileInfo::exists(target), committed);
+        QVERIFY(!QFileInfo::exists(marker));
+        QVERIFY(QFileInfo::exists(unrelated.fileName()));
+        execute(root, "SELECT count(*) FROM pending_release", !committed);
+        for (const QString table : {"book_file", "acquisition", "progress", "import_receipt"})
+            execute(root, "SELECT count(*) FROM " + table, committed);
+        const auto imported = reopened.importFile(request);
+        if (committed) {
+            QCOMPARE(imported, fileId);
+            QVERIFY(copy.open(QFile::ReadOnly));
+            QCOMPARE(copy.readAll(), original + "changed");
+        }
+        QCOMPARE(reopened.importFile(request), imported);
+        QCOMPARE(reopened.generation(), 1);
+        QCOMPARE(reopened.books().size(), 1);
+        QCOMPARE(reopened.books().first().locator, "epubcfi(/6/4)");
+        execute(root, "SELECT count(*) FROM pending_release", 0);
+        for (const QString table : {"book_file", "acquisition", "progress", "import_receipt"})
+            execute(root, "SELECT count(*) FROM " + table, 1);
+        QVERIFY(!QFileInfo::exists(marker));
+    }
+
+    void replacedRoot()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("first.library");
+        const auto moved = temp.filePath("moved.library");
+        const auto source = temp.filePath("book.epub");
+        writeBook(source);
+        Catalog::create(root);
+        Catalog stale(root);
+        QVERIFY(QDir().rename(root, moved));
+        Catalog::create(root);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, stale.importFile({source, "Fantasy"}));
+        QCOMPARE(Catalog(root).generation(), 0);
+        QCOMPARE(Catalog(moved).generation(), 0);
+    }
+
+    void atomicMove()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("moves.library");
+        Catalog::create(root);
+        Catalog catalog(root);
+        for (const QString name : {"One","Two","Three"}) {
+            auto file = temp.filePath(name + ".epub");
+            writeBook(file);
+            catalog.importFile({file, name == "Three" ? "B" : "A"});
+        }
+        const auto generation = catalog.generation();
+        const auto first = catalog.books()[0].workId;
+        const auto second = catalog.books()[1].workId;
+        const auto target = catalog.collections().last().id;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.moveWorks({first,"absent"},target,generation));
+        QCOMPARE(catalog.generation(),generation);
+        QCOMPARE(catalog.books().first().section,"A");
+        catalog.moveWorks({first,second},target,generation);
+        QCOMPARE(catalog.generation(),generation+1);
+        QCOMPARE(catalog.books()[0].workId,first);
+        QCOMPARE(catalog.books()[1].workId,second);
+        for (const auto &work : catalog.books())
+            QCOMPARE(work.section,"B");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.moveWorks({first},target,generation));
+        catalog.moveWorks({first},target,generation+1);
+        QCOMPARE(catalog.generation(),generation+1);
+    }
+
+    void booksIsACollection()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("shelves.library");
+        Catalog::create(root);
+        Catalog catalog(root);
+        const auto home = catalog.collections().first();
+        QCOMPARE(home.name, "Books");
+        const auto add = [&](QString title, QString section) {
+            QFile file(temp.filePath(title + ".pdf"));
+            if (!file.open(QFile::WriteOnly) || file.write("%PDF-1.7") < 0)
+                qFatal("Cannot create shelf fixture");
+            file.close();
+            return catalog.importFile({file.fileName(), section});
+        };
+        const auto titles = [&](QString section) {
+            QStringList result;
+            for (const auto &book : Catalog(root).books())
+                if (book.section == section)
+                    result.append(book.title);
+            return result;
+        };
+        add("A","Fiction");
+        add("B","Fiction");
+        const auto fiction = catalog.collections().last();
+        const auto b = catalog.books().first();
+        QCOMPARE(titles("Books"), QStringList{});
+        QCOMPARE(titles("Fiction"), QStringList({"B","A"}));
+        // The default shelf starts empty in pre-existing catalogs. Reads
+        // should not write a section, even when it is offered as a target.
+        execute(root, "SELECT count(*) FROM section", 1);
+        catalog.moveWorks({b.workId}, home.id, catalog.generation());
+        QCOMPARE(catalog.collections().first().id, home.id);
+        add("C","books");
+        const auto file = add("Z","Books");
+        const auto z = catalog.books().first();
+        QCOMPARE(z.fileId,file);
+        QCOMPARE(titles("Books"), QStringList({"Z","C","B"}));
+        catalog.reorderWork(z.workId,b.workId,catalog.generation());
+        QCOMPARE(titles("Books"), QStringList({"C","B","Z"}));
+        QCOMPARE(titles("Fiction"), QStringList({"A"}));
+        catalog.moveWorks({z.workId},fiction.id,catalog.generation());
+        QCOMPARE(titles("Books"), QStringList({"C","B"}));
+        QCOMPARE(titles("Fiction"), QStringList({"Z","A"}));
+        catalog.reorderWork(z.workId,catalog.books().last().workId,catalog.generation());
+        QCOMPARE(titles("Fiction"), QStringList({"A","Z"}));
+        QCOMPARE(titles("Books"), QStringList({"C","B"}));
+        catalog.moveWorks({z.workId},home.id,catalog.generation());
+        QCOMPARE(titles("Books"), QStringList({"Z","C","B"}));
+        QCOMPARE(catalog.books().size(),4);
+        QCOMPARE(catalog.books().first().path,z.path);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.shiftCollection("Books",1,catalog.generation()));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.shiftCollection("Fiction",-1,catalog.generation()));
+    }
+
+    void manualOrder()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("order.library");
+        Catalog::create(root);
+        Catalog catalog(root);
+        for (const QString name : {"1","2","3","4","5","6"}) {
+            auto path = temp.filePath(name + ".pdf");
+            QFile f(path);
+            QVERIFY(f.open(QFile::WriteOnly));
+            f.write("%PDF-1.7");
+            f.close();
+            catalog.importFile({path, name.toInt() < 4 ? "A" : name});
+        }
+        const auto books = catalog.books();
+        QCOMPARE(books.size(),6);
+        const auto first = books[3].workId;
+        const auto third = books[5].workId;
+        const auto before = catalog.generation();
+        catalog.reorderWork(first,third,before);
+        QCOMPARE(catalog.generation(),before+1);
+        const auto after = Catalog(root).books();
+        QCOMPARE(after[3].workId,books[4].workId);
+        QCOMPARE(after[4].workId,third);
+        QCOMPARE(after[5].workId,first);
+        QCOMPARE(after[0].revision,books[0].revision);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.reorderWork(first,third,before));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.reorderWork(first,books[0].workId,before+1));
+        catalog.reorderWork(first,first,before+1);
+        QCOMPARE(catalog.generation(),before+1);
+        catalog.shiftCollection("A",-3,before+1);
+        QCOMPARE(catalog.collections().first().name,"Books");
+        QCOMPARE(catalog.collections()[1].name,"A");
+        QCOMPARE(catalog.collections()[2].name,"4");
+        QCOMPARE(catalog.books()[2].workId,first);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.shiftCollection("A",-1,before+2));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.shiftCollection("A",2,before+1));
+        // A mixed selection moves only incoming books, once, to the front.
+        const auto section = catalog.collections()[1].id;
+        const auto other = books[0].workId;
+        const auto another = books[1].workId;
+        catalog.moveWorks({first,other,other},section,catalog.generation());
+        catalog.moveWorks({another,other},section,catalog.generation());
+        const auto mixed = catalog.books();
+        QCOMPARE(mixed.size(),6);
+        QCOMPARE(mixed[0].workId,another);
+        QCOMPARE(mixed[1].workId,other);
+        QCOMPARE(mixed[2].workId,books[4].workId);
+        QCOMPARE(mixed[4].workId,first);
+
+        // Single imports go to the front without undoing manual order.
+        for (const QString name : {"Alpha", "Zulu"}) {
+            QFile file(temp.filePath(name + ".pdf"));
+            QVERIFY(file.open(QFile::WriteOnly));
+            file.write("%PDF-1.7");
+            file.close();
+            catalog.importFile({file.fileName(), "A"});
+        }
+        const auto imported = Catalog(root).books();
+        QCOMPARE(imported.size(), 8);
+        QCOMPARE(imported[0].title, "Zulu");
+        QCOMPARE(imported[1].title, "Alpha");
+        QCOMPARE(imported[2].workId, another);
+        QCOMPARE(imported[6].workId, first);
+        QCOMPARE(imported[7].workId, books[2].workId);
+    }
+
+    void migratedShelf()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("portable.library");
+        const auto first = temp.filePath("Z.epub");
+        const auto second = temp.filePath("A.pdf");
+        writeBook(first);
+        QFile pdf(second);
+        QVERIFY(pdf.open(QIODevice::WriteOnly));
+        pdf.write("%PDF");
+        pdf.close();
+        const auto id = Catalog::create(root);
+        QString preferred;
+        {
+            Catalog catalog(root);
+            const auto original = catalog.importFile({first, "Fiction"});
+            preferred = catalog.importFile({second, "Fiction", catalog.books().front().editionId});
+            QVERIFY(!original.isEmpty());
+        }
+        execute(root,"UPDATE work SET preferred_file='" + preferred + "',series='Cycle',sequence='10.5',"
+                     "position=10,tags='[\"fantasy\"]',cover_path='attachments/covers/../../catalog.sqlite'");
+        execute(root,"INSERT INTO file_origin SELECT id,'Fiction/Cycle/10.5.pdf','{}' FROM book_file "
+                     "WHERE original_name='A.pdf'");
+        execute(root,"INSERT INTO progress SELECT file_id,'viewer','epubcfi(/8/2)','2027-01-10T00:00:00Z' FROM progress");
+        Catalog reopened(root);
+        QCOMPARE(reopened.id(), id);
+        const auto snapshot = reopened.snapshot();
+        QVERIFY(snapshot);
+        QCOMPARE(snapshot->generation, reopened.generation());
+        QCOMPARE(snapshot->sections.last().name, "Fiction");
+        QVERIFY(!reopened.snapshot(snapshot->generation));
+        const auto &items = snapshot->books;
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items[0].fileId, preferred);
+        QCOMPARE(items[0].originalPath, "Fiction/Cycle/10.5.pdf");
+        QCOMPARE(items[0].sequence, "10.5");
+        QCOMPARE(items[0].series, "Cycle");
+        QVERIFY(items[0].coverPath.isEmpty());
+        QCOMPARE(items[1].locator, "epubcfi(/8/2)");
+    }
+
+    void retryAndRelocation()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto root = temp.filePath("First library.library");
+        const auto other = temp.filePath("Relocated #1.library");
+        const auto source = temp.filePath("Copy.EPUB");
+        writeBook(source);
+        const auto id = Catalog::create(root);
+        execute(root,"INSERT INTO pending_release VALUES ('next','Сонце',3)");
+        const Import request{source, "Fantasy", {}, "next", 3};
+        QString file, relative;
+        {
+            Catalog catalog(root);
+            auto conflict = request;
+            conflict.releaseRevision = 2;
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.importFile(conflict));
+            QVERIFY(catalog.books().isEmpty());
+            execute(root, "SELECT count(*) FROM pending_release WHERE id='next'", 1);
+            file = catalog.importFile(request);
+            execute(root, "SELECT count(*) FROM pending_release", 0);
+            QCOMPARE(catalog.importFile(request), file);
+            const auto list = catalog.books();
+            QCOMPARE(list.size(), 1);
+            const auto &book = list.front();
+            QVERIFY(book.workId != book.editionId && book.editionId != file);
+            QCOMPARE(book.title, QStringLiteral("Сонце"));
+            QCOMPARE(book.author, "A. Author");
+            QCOMPARE(book.locator, "epubcfi(/6/4)");
+            QCOMPARE(readEpub(book.path,true).cover,"art");
+            relative = QDir(root).relativeFilePath(book.path);
+            QCOMPARE(relative, "books/" + file.left(2) + "/" + file + ".epub");
+            QVERIFY(QFileInfo(source).isFile());
+            QVERIFY(!QFile::exists(root + "/Books"));
+        }
+        QVERIFY(QDir().rename(root,other));
+        Catalog reopened(other);
+        QCOMPARE(reopened.id(), id);
+        QCOMPARE(reopened.filePath(file), other + "/" + relative);
+        QCOMPARE(reopened.importFile(request), file);
+        QCOMPARE(reopened.books().front().locator,"epubcfi(/6/4)");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,Catalog::create(other));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,Catalog{root});
+        QVERIFY(!QFileInfo::exists(root));
+    }
+
+    void rejectsRedirectedStorage()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("Safe.library");
+        Catalog::create(root);
+        Catalog catalog(root);
+        QDir outside(temp.filePath("outside"));
+        QVERIFY(QDir().mkdir(outside.path()));
+        QVERIFY(QDir(root).rmdir("books"));
+        QVERIFY(QFile::link(outside.path(), root + "/books"));
+        QFile file(temp.filePath("Sample.pdf"));
+        QVERIFY(file.open(QFile::WriteOnly));
+        QVERIFY(file.write("book") > 0);
+        file.close();
+        const Import request{file.fileName(), "Books"};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, catalog.importFile(request));
+        QVERIFY(outside.isEmpty());
+        QVERIFY(catalog.books().isEmpty());
+        QVERIFY(QFile::remove(root + "/books"));
+        QVERIFY(!catalog.importFile(request).isEmpty());
+    }
+
+    void variantsAndAmbiguousNames()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("Bookshelf.library");
+        Catalog::create(root);
+        QDir dir(temp.path());
+        QVERIFY(dir.mkdir("first") && dir.mkdir("second"));
+        auto a = dir.filePath("first/book.pdf");
+        auto b = dir.filePath("second/book.pdf");
+        auto c = dir.filePath("first/book.cbz");
+        for(const auto &name : {a,b,c}) {
+            QFile file(name);
+            QVERIFY(file.open(QFile::WriteOnly));
+            QVERIFY(file.write("bytes") > 0);
+        }
+        Catalog library(root);
+        const auto first = library.importFile({a, "Fantasy"});
+        const auto one = library.books().first();
+        library.importFile({b,"Fantasy"});
+        library.importFile({c,"Fantasy",one.editionId});
+        const auto books = library.books();
+        QCOMPARE(books.size(),3);
+        QCOMPARE(std::count_if(books.begin(),books.end(),[&](const auto &book){
+            return book.workId == one.workId && book.editionId == one.editionId;
+        }),2);
+        QFile source(a);
+        QVERIFY(source.open(QFile::WriteOnly));
+        source.write("changed");
+        source.close();
+        const Import retry{a,"Fantasy"};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,library.importFile(retry));
+        QVERIFY(QFile::remove(library.filePath(first)));
+        QVERIFY(library.filePath(first).isEmpty());
+        QCOMPARE(library.books().size(),3);
+    }
+
+    void refusesBrokenInput()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("Sample.library");
+        Catalog::create(root);
+        QFile damaged(temp.filePath("damaged.epub"));
+        QVERIFY(damaged.open(QFile::WriteOnly));
+        damaged.write("not an epub");
+        damaged.close();
+        {
+            Catalog library(root);
+            const Import request{damaged.fileName(),"Fantasy"};
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,library.importFile(request));
+            QVERIFY(library.books().isEmpty());
+        }
+        execute(root,"PRAGMA user_version=999");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,Catalog{root});
+    }
+};
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    if (argc == 4 && app.arguments().at(1) == "--publish") {
+        Catalog catalog(app.arguments().at(2));
+        catalog.importFile(releaseImport(app.arguments().at(3)));
+        std::_Exit(0);
+    }
+    CatalogTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+#include "main.moc"

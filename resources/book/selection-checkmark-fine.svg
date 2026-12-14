@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="29" height="29" viewBox="0 0 29 29">
+  <defs>
+    <radialGradient id="shadow">
+      <stop offset=".74" stop-opacity=".43"/>
+      <stop offset=".78" stop-opacity=".36"/>
+      <stop offset=".845" stop-opacity=".19"/>
+      <stop offset=".88" stop-opacity=".116"/>
+      <stop offset=".915" stop-opacity=".068"/>
+      <stop offset=".95" stop-opacity=".028"/>
+      <stop offset="1" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Concentric with the cut in the reflection so the contrast holds at the sides. -->
+    <radialGradient id="glaze" gradientUnits="userSpaceOnUse" cx="14.5" cy="30" r="26">
+      <stop offset=".69" stop-color="#5573e2"/>
+      <stop offset=".78" stop-color="#6680e5"/>
+      <stop offset=".89" stop-color="#778ee8"/>
+      <stop offset="1" stop-color="#8499ea"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="14.5" cy="14.55" rx="14.2" ry="14.78" fill="url(#shadow)"/>
+  <circle cx="14.5" cy="13.5" r="11.5" fill="white"/>
+  <circle cx="14.5" cy="13.5" r="9.5" fill="#3759dd"/>
+  <path fill="url(#glaze)" d="M5.072 14.667A9.5 9.5 0 1 1 23.928 14.667A18 18 0 0 0 5.072 14.667Z"/>
+  <!-- The narrow shadow follows the upper lip of the inset. -->
+  <g fill="none" stroke="#080f29" stroke-linejoin="round">
+    <path d="M8.3 14.6l1.7-2.3 3.37 2.31 4.73-6.82 2.4 1.68" stroke-width="1.95" stroke-opacity=".14"/>
+    <path d="M8.3 14.6l1.7-2.3 3.37 2.31 4.73-6.82 2.4 1.68" stroke-width="1.25" stroke-opacity=".26"/>
+    <path d="M8.3 14.6l1.7-2.3 3.37 2.31 4.73-6.82 2.4 1.68" stroke-width=".67" stroke-opacity=".40"/>
+  </g>
+  <path fill="white" d="M8.17 14.83L9.82 12.49 13.28 14.93 17.99 7.93 20.45 9.68 14.04 19.07Z"/>
+</svg>

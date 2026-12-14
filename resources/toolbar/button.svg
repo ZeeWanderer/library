@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="11" height="30" viewBox="0 0 11 30">
+  <defs>
+    <linearGradient id="face" x2="0" y2="1">
+      <stop stop-color="#87622f" stop-opacity=".57"/>
+      <stop offset=".048" stop-color="#805e2e" stop-opacity=".59"/>
+      <stop offset=".060" stop-color="#bb8740" stop-opacity=".483"/>
+      <stop offset=".24" stop-color="#b27d3a" stop-opacity=".493"/>
+      <stop offset=".5" stop-color="#9f6a29" stop-opacity=".51"/>
+      <stop offset=".76" stop-color="#8b5118" stop-opacity=".527"/>
+      <stop offset="1" stop-color="#79400b" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x2="0" y2="29">
+      <stop stop-opacity=".74"/>
+      <stop offset=".017" stop-opacity=".51"/>
+      <stop offset=".027" stop-opacity=".44"/>
+      <stop offset=".12" stop-opacity=".39"/>
+      <stop offset=".45" stop-opacity=".29"/>
+      <stop offset=".55" stop-opacity=".27"/>
+      <stop offset=".93" stop-opacity=".18"/>
+      <stop offset=".975" stop-opacity=".15"/>
+      <stop offset="1" stop-opacity=".26"/>
+    </linearGradient>
+    <linearGradient id="glint" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".82" stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".867" stop-color="#fff" stop-opacity=".32"/>
+      <stop offset=".917" stop-color="#fff" stop-opacity=".125"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".115"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#glint)" d="M0 24q0 6 5 6h1q5 0 5-6a5 5 0 0 1-5 5H5a5 5 0 0 1-5-5"/>
+  <rect width="11" height="29" rx="5" fill="url(#face)"/>
+  <rect x=".5" y=".5" width="10" height="28" rx="4.5" fill="none" stroke="url(#rim)"/>
+</svg>

@@ -1,0 +1,6 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+qt_add_executable(mcp-test main.cpp)
+target_link_libraries(mcp-test PRIVATE library_core Qt6::Test)
+add_dependencies(mcp-test library)
+add_test(NAME mcp COMMAND mcp-test "$<TARGET_FILE:library>")
+set_tests_properties(mcp PROPERTIES TIMEOUT 30)

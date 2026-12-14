@@ -1,0 +1,103 @@
+diff managed 'Managed library and one current backup' {
+  views {
+    dynamic view acquireBook {
+      variant sequence
+      title 'Import a book or resume an interrupted import'
+      managed.importer -> library 'Inventory source paths, local metadata, formats and companion files'
+      managed.importer -> calibre.annotations 'Resolve old path-based locators before relocation'
+      managed.importer -> managed.core 'Match the source item, prior decision and current revision'
+      alt {
+        when 'Same input already committed' {
+          managed.core -> managed.catalog 'Return the prior work and file IDs'
+        }
+        when 'Ambiguous edition, grouping or release' {
+          managed.core -> managed.catalog 'Record candidates for review without merging or removing a watch'
+        }
+        else {
+          managed.importer -> managed.files 'Stream to local staging, check space, validate and hash'
+          managed.core -> managed.files 'Publish at a new path under the library write lock'
+          managed.core -> managed.catalog 'Commit holding, source mapping, confirmed release match and receipt together'
+        }
+      }
+    }
+
+    dynamic view concurrentEdit {
+      variant sequence
+      title 'Two clients editing the same book'
+      managed.mcp -> managed.core 'Preview a metadata patch for a specific edition and revision'
+      managed.ui -> managed.core 'Change the same field while the model is working'
+      managed.core -> managed.catalog 'Commit the manual edit and advance its revision'
+      managed.mcp -> managed.core 'Apply the reviewed patch with a request ID and expected revision'
+      managed.core -> managed.catalog 'Check request digest and current revision inside the write transaction'
+      alt {
+        when 'Previously committed request with the same input' {
+          managed.mcp <- managed.core 'Return the prior result without another write'
+        }
+        when 'Reused ID with different input or stale revision' {
+          managed.mcp <- managed.core 'Return a conflict and the changed fields for review'
+        }
+        else {
+          managed.core -> managed.catalog 'Commit only the selected fields, provenance, revision and receipt'
+          managed.ui -> managed.core 'Refresh changed rows using stable IDs'
+        }
+      }
+    }
+
+    dynamic view reopenLibrary {
+      variant sequence
+      title 'Open, recover or upgrade a managed library'
+      managed.ui -> managed.recovery 'Open a selected root without creating a missing catalog'
+      managed.recovery -> managed.catalog 'Inspect format, library identity and schema version'
+      alt {
+        when 'Unknown, damaged or newer format' {
+          managed.ui <- managed.recovery 'Explain the failure and leave the folder untouched'
+        }
+        when 'Supported older format' {
+          managed.recovery -> managed.files 'Acquire exclusive maintenance access and stage a recoverable copy'
+          managed.recovery -> managed.catalog 'Migrate the copy, check foreign keys and integrity, reopen before switching'
+        }
+        else {
+          managed.recovery -> managed.files 'Reconcile interrupted publication against committed references'
+          managed.files -> managed.catalog 'Protect referenced files and active readers before reclaiming unused data'
+        }
+      }
+      managed.ui <- managed.recovery 'Report unavailable files separately from deliberate removals'
+    }
+
+    dynamic view publishMirror {
+      variant sequence
+      title 'Replace the current mirror without overwriting its only valid copy'
+      managed.ui -> managed.backup 'Request a one-way backup'
+      managed.backup -> managed.catalog 'Capture a consistent catalog copy and library ID'
+      managed.backup -> managed.files 'Pin matching book and artwork files and stage stable bytes'
+      managed.backup -> transfer 'Check bound destination, last accepted manifest, quota and changed objects'
+      alt {
+        when 'Wrong library, conflicting remote, incomplete input or insufficient space' {
+          managed.ui <- managed.backup 'Stop before changing the mirror'
+        }
+        else {
+          managed.ui <- managed.backup 'Show transfer size and removals before publication'
+          managed.backup -> transfer 'Copy only missing content under immutable digest keys'
+          transfer -> mirror 'Verify uploaded objects while preserving the current set'
+          managed.backup -> transfer 'Recheck the parent and publish a checksummed manifest last'
+          transfer -> mirror 'Read back the complete manifest and validate its references'
+          managed.backup -> transfer 'Remove only superseded objects after successful verification'
+          managed.ui <- managed.backup 'Report success, interrupted transfer or pending cleanup distinctly'
+        }
+      }
+    }
+
+    dynamic view restoreLibrary {
+      variant sequence
+      title 'Restore to a fresh location without syncing an empty local folder'
+      managed.ui -> managed.backup 'Choose restore and an empty destination'
+      managed.backup -> transfer 'Read the last complete manifest and verify library identity'
+      transfer -> mirror 'Fetch only the referenced catalog and objects'
+      managed.backup -> managed.files 'Validate relative paths, hashes and sizes in a separate staging area'
+      managed.backup -> managed.recovery 'Open the staged copy without modifying the current library'
+      managed.recovery -> managed.catalog 'Check schema, integrity, foreign keys and asset references'
+      managed.recovery -> managed.files 'Confirm every required book, attachment and cover is present'
+      managed.ui <- managed.recovery 'Offer the verified copy or identify exactly what failed'
+    }
+  }
+}

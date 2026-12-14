@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+  <!-- The transparent face lets the toolbar grain show through. The last
+       point below the 29-point face is reserved for reflected light. -->
+  <defs>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="29">
+      <stop stop-color="#87622f" stop-opacity=".57"/>
+      <stop offset=".046" stop-color="#87622f" stop-opacity=".57"/>
+      <stop offset=".06" stop-color="#bb8740" stop-opacity=".483"/>
+      <stop offset=".24" stop-color="#b27d3a" stop-opacity=".493"/>
+      <stop offset=".5" stop-color="#9f6a29" stop-opacity=".51"/>
+      <stop offset=".76" stop-color="#8b5118" stop-opacity=".527"/>
+      <stop offset="1" stop-color="#79400b" stop-opacity=".55"/>
+    </linearGradient>
+    <!-- Continue the face's dark top band around the curve as it fades
+         out of the horizontal grain. Finish the taper at the equator. -->
+    <linearGradient id="arc" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="14.5">
+      <stop offset=".092" stop-opacity="0"/>
+      <stop offset=".12" stop-opacity=".149"/>
+      <stop offset=".26" stop-opacity=".116"/>
+      <stop offset=".5" stop-opacity=".062"/>
+      <stop offset=".76" stop-opacity=".015"/>
+      <stop offset=".96" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-opacity=".72"/>
+      <stop offset=".018" stop-opacity=".686"/>
+      <stop offset=".10" stop-opacity=".598"/>
+      <stop offset=".22" stop-opacity=".49"/>
+      <stop offset=".35" stop-opacity=".394"/>
+      <stop offset=".45" stop-opacity=".3508"/>
+      <stop offset=".55" stop-opacity=".34"/>
+      <stop offset="1" stop-opacity=".22"/>
+    </linearGradient>
+    <linearGradient id="inset" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-opacity=".50"/>
+      <stop offset=".018" stop-opacity=".465"/>
+      <stop offset=".10" stop-opacity=".392"/>
+      <stop offset=".22" stop-opacity=".272"/>
+      <stop offset=".35" stop-opacity=".166"/>
+      <stop offset=".45" stop-opacity=".1208"/>
+      <stop offset=".55" stop-opacity=".11"/>
+      <stop offset="1" stop-opacity=".09"/>
+    </linearGradient>
+    <g id="lens" fill="none" stroke-width="2">
+      <circle cx="14" cy="13" r="5"/>
+      <path d="M17.5 16.5l4 4"/>
+    </g>
+    <linearGradient id="reflection" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset="1" stop-color="white" stop-opacity=".16"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#reflection)" d="M.5 14.5a14.5 15.5 0 0 0 29 0a14.5 14.5 0 0 1-29 0"/>
+  <circle cx="15" cy="14.5" r="14.5" fill="url(#face)"/>
+  <circle cx="15" cy="14.5" r="13.75" fill="none" stroke="url(#arc)" stroke-width="1.5"/>
+  <circle cx="15" cy="14.5" r="14.25" fill="none" stroke="url(#rim)" stroke-width=".5"/>
+  <circle cx="15" cy="14.5" r="13.75" fill="none" stroke="url(#inset)" stroke-width=".5"/>
+  <!-- The idle lens has the same bright face and fine shadow as Edit.
+       Register it with the translucent lens used in the recessed field. -->
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#lens" y="1" stroke="#401805" opacity=".50"/>
+  <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#lens" stroke="#fffaf0"/>
+</svg>

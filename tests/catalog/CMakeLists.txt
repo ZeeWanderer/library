@@ -1,0 +1,5 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+qt_add_executable(catalog-test main.cpp)
+set_source_files_properties(main.cpp PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_link_libraries(catalog-test PRIVATE library_core Qt6::Test)
+add_test(NAME catalog COMMAND catalog-test)

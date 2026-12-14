@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="45" height="166" viewBox="0 0 45 166">
+  <!-- Concentric penumbra around a 23 by 150 cover. The ledge lip
+       cuts off the lower shadow five points below the cover. -->
+  <defs>
+    <linearGradient id="falloff" gradientUnits="userSpaceOnUse" x2="0" y2="166">
+      <stop stop-color="#371600" stop-opacity=".13"/>
+      <stop offset=".07" stop-color="#371600" stop-opacity=".17"/>
+      <stop offset=".51" stop-color="#351100" stop-opacity=".51"/>
+      <stop offset=".92" stop-color="#351100" stop-opacity=".97"/>
+      <stop offset="1" stop-color="#351100"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#falloff)">
+    <rect x="0" y="0" width="45" height="172" rx="15" fill-opacity=".005"/>
+    <rect x="1" y="1" width="43" height="170" rx="14" fill-opacity=".017"/>
+    <rect x="2" y="2" width="41" height="168" rx="13" fill-opacity=".033"/>
+    <rect x="3" y="3" width="39" height="166" rx="12" fill-opacity=".05"/>
+    <rect x="4" y="4" width="37" height="164" rx="11" fill-opacity=".071"/>
+    <rect x="5" y="5" width="35" height="162" rx="10" fill-opacity=".095"/>
+    <rect x="6" y="6" width="33" height="160" rx="9" fill-opacity=".105"/>
+    <rect x="7" y="7" width="31" height="158" rx="8" fill-opacity=".125"/>
+    <rect x="8" y="8" width="29" height="156" rx="7" fill-opacity=".151"/>
+    <rect x="9" y="9" width="27" height="154" rx="6" fill-opacity=".207"/>
+    <rect x="10" y="10" width="25" height="152" rx="5" fill-opacity=".248"/>
+  </g>
+</svg>

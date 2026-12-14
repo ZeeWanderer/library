@@ -1,0 +1,16 @@
+Library wood textures
+
+Apple tree, Wood 002 v2, by Arroway Textures
+https://www.arroway-textures.ch/products/wood-002v2/
+https://www.arroway-textures.ch/faq/
+The free raw diffuse samples are distributed under Creative Commons
+Attribution 3.0 Unported, https://creativecommons.org/licenses/by/3.0/
+They are renamed apple-panel.png and apple-plank.png. Library projects
+and tints the grain and combines it with white maple detail at render time.
+
+Japanese Cedar Planks, Cherry Veneer and White Maple Veneer from Poly Haven
+https://polyhaven.com/a/japanese_cedar_planks
+https://polyhaven.com/a/cherry_veneer
+https://polyhaven.com/a/white_maple_veneer
+CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Library uses scaled luminance maps from these scans.

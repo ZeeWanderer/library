@@ -1,0 +1,303 @@
+specification {
+  element system
+  element component
+  element data
+  tag observed
+  tag proposed
+  tag accepted
+}
+
+model {
+  original = system 'iBooks 1.3.1 and 3.1.3' {
+    #observed
+    collection = data 'BKCollection' {
+      description 'A named, ordered collection. Neither active model declares a parent or children.'
+    }
+    member = data 'BKCollectionMember' {
+      description 'Each membership references one collection at most. The later schema adds a member sort key.'
+    }
+    collection -> member 'members'
+    member -> collection 'collection'
+  }
+  library = system 'Library on disk' {
+    #observed
+    folders = data 'Sections, shelves and work folders'
+    shelfNotes = data 'README frontmatter and sidecars'
+    epubs = data 'EPUB files'
+    documents = data 'Other reading formats'
+  }
+  calibre = system 'Calibre E-book viewer' {
+    #observed
+    reader = component 'Paged or flow reader'
+    annotations = data 'Viewer annotations by path'
+    reader -> annotations 'Saves the current location'
+  }
+  calibre.reader -> library.epubs 'Embeds annotations when enabled and writable'
+  okular = system 'Okular'
+}
+
+views {
+  view originalCollections of original {
+    title 'Observed iBooks collection relationships'
+    include original.*
+  }
+  view storage {
+    title 'Observed Calibre progress stores'
+    include calibre.*, library.epubs
+  }
+}
+
+diff desktop 'Superseded in-place indexing design' {
+  description 'Historical comparison only. Use managed for the accepted desktop architecture.'
+  add {
+    desktop = system 'Desktop library' {
+      #proposed
+      scan = component 'Folder and metadata indexer'
+      progress = component 'Calibre location importer' {
+        description 'Read embedded EPUB annotations through libzip and compare them with Calibre viewer records.'
+      }
+      cache = data 'Local SQLite index and thumbnail cache' {
+        description 'Use the SQLite driver supplied with Qt SQL.'
+      }
+      model = component 'Collections and book search' {
+        description 'Expose only declared top-level sections as collections. Each section includes its books at every depth. Keep series together in reading order. Search book metadata and ancestor names across the library or within a section.'
+      }
+      shelf = component 'Qt Quick bookshelf' {
+        description 'Use a flat Collections popup and continuous rows of covers. Restore the previous shelf position when search closes. Bind QML to C++ models and prefer Vulkan on Linux.'
+      }
+      launcher = component 'Platform reader adapter'
+    }
+    desktop.scan -> library.folders 'Enumerates declared sections'
+    desktop.scan -> library.shelfNotes 'Reads shelf type, tags and direct books'
+    desktop.scan -> library.epubs 'Reads metadata and covers'
+    desktop.scan -> library.documents 'Indexes other formats'
+    desktop.scan -> desktop.cache 'Indexes works, file variants, top-level sections and ancestor names'
+    desktop.progress -> library.epubs 'Reads embedded last-read entries'
+    desktop.progress -> calibre.annotations 'Checks for a more recent position'
+    desktop.progress -> desktop.cache 'Stores source, timestamp and locator'
+    desktop.model -> desktop.cache 'Finds books by section and searches metadata and ancestor names'
+    desktop.shelf -> desktop.model 'Binds collections, matching covers and progress'
+    desktop.shelf -> desktop.launcher 'Opens the selected format'
+    desktop.launcher -> calibre.reader 'Opens the original EPUB'
+    desktop.launcher -> okular 'Opens a PDF or CBZ'
+  }
+  views {
+    dynamic view resumeBook {
+      title 'Proposed EPUB reading and progress refresh'
+      desktop.shelf -> desktop.launcher 'Open the selected book'
+      desktop.launcher -> calibre.reader 'Pass its original file path'
+      calibre.reader -> calibre.annotations 'Save progress'
+      calibre.reader -> library.epubs 'Update the EPUB when writable'
+      desktop.progress -> library.epubs 'Reopen after a stable file change'
+      desktop.progress -> calibre.annotations 'Compare timestamps'
+      desktop.progress -> desktop.cache 'Refresh the resolved position'
+      desktop.model -> desktop.cache 'Read the updated book'
+      desktop.shelf -> desktop.model 'Show the saved location'
+    }
+  }
+}
+
+diff managed 'Managed library and one current backup' {
+  description 'Linux first. One C++20 core shared by the Qt Quick and stdio entry points. Components are responsibilities in the local app. Import into a separate portable .library directory and prove recovery before cutover. The managed library design is accepted. Failure handling is proposed and awaits implementation.'
+  add {
+    managed = system 'Managed library' {
+      #accepted
+      importer = component 'Resumable library importer' {
+        description 'Inventory every source item before copying. Preserve curation and source provenance. Resolve ambiguous matches with the user. Repeating a batch must not create duplicate holdings.'
+      }
+      ui = component 'Qt Quick bookshelf' {
+        description 'Offer only top-level collections. Present one item per work in stable series order. Restore by work ID after resize or search. Preview custom art beside neighboring volumes. Prefer Vulkan on Linux and allow a launch override if it fails.'
+      }
+      mcp = component 'Local MCP server over stdio' {
+        description 'Run library --mcp [--read-only] [root] without the GUI. Bind the catalog ID for the session. Read holdings, collections, watch scopes and pending releases. Send explicit patches to the core for preview, then submit the same intent with the preview token and a retry key. Treat publication text as data. Never expose arbitrary paths, SQL or backup credentials.'
+      }
+      core = component 'C++ library operations' {
+        description 'One shared command path for UI, MCP and import. Take the publication lock before a write transaction. Validate expected revisions and preview, record the request digest and result, advance generation and commit linked edits together. Preserve manual overrides and mark ambiguous release matches for review. The GUI reads generation changes and refreshes its shelf.'
+      }
+      files = component 'Managed file operations' {
+        #proposed
+        description 'Publish verified files at fresh internal paths before committing references. Coordinate publication, collection of unused files and backup staging across app processes. Never treat missing storage as user deletion.'
+      }
+      readers = component 'Reader adapters and progress reconciliation' {
+        #proposed
+        description 'Resolve paths when opening a format. Read both Calibre stores. Detect replaced files and rescan missed changes. Scope locators to the file and compatible text revision. Evaluate a separate internal EPUB view with offline document layout, CFI anchors and neighboring page snapshots for interactive curls. Keep the external adapter available.'
+      }
+      recovery = component 'Open, migrate and verify' {
+        #proposed
+        description 'Validate the library ID, format and schema. Check integrity and file references. Recover interrupted operations. Upgrade a verified copy and keep the source available until the new copy reopens.'
+      }
+      catalog = data 'Versioned SQLite catalog' {
+        description 'catalog.sqlite owns library identity, work, edition and file IDs, relative paths, reading groups and order, provenance, recommendations, release watch, progress and revision checks. Search indexes and thumbnails are rebuildable.'
+        section = data 'Primary section'
+        work = data 'Work on the shelf' {
+          description 'One stable reading unit. Changing the display title, preferred edition or section does not change its identity.'
+        }
+        edition = data 'Edition' {
+          description 'Language, translation, publication and format-independent edition metadata. A distinct adaptation can be a separate work.'
+        }
+        file = data 'Managed file' {
+          description 'Stable ID, edition, format, unique relative path, byte digest and content revision. A path or hash alone never identifies a work.'
+        }
+        position = data 'Reading position evidence' {
+          description 'Locator kind and value, source, timestamp, removal or conflict state, file ID and compatible content revision.'
+        }
+        group = data 'Series or browsing group'
+        membership = data 'Ordered membership' {
+          description 'Display label and separate order key. One primary shelf order with optional other group memberships for search.'
+        }
+        asset = data 'Chosen cover reference'
+        source = data 'Import decision' {
+          description 'Source identity and path, input digest, proposed match, accepted mapping or reason for exclusion. Keep unresolved items visible.'
+        }
+        release = data 'Outstanding release' {
+          description 'Target work or line, edition cues, release date and precision, source and last check. Acquisition removes a confirmed outstanding entry.'
+        }
+        watch = data 'Watch policy' {
+          description 'Yes, maybe or no for a work or group. Checking, publication and acquisition are separate events.'
+        }
+        work -> section 'Exactly one primary location'
+        edition -> work 'Belongs to one work'
+        file -> edition 'One edition can have several files'
+        position -> file 'Applies only to compatible content'
+        work -> asset 'Optional shared cover across formats'
+        membership -> group 'Carries position within a group'
+        membership -> work 'References a work without duplicating it'
+        source -> file 'Maps a confirmed holding to its managed file'
+        watch -> group 'Can target a series or author shelf'
+        watch -> work 'Can target an individual work'
+        release -> watch 'Can originate from a watched line'
+      }
+      books = data 'Original book formats and user attachments' {
+        description 'Use lowercase paths such as books/<shard>/<file-id>.epub and attachments/files/<asset-id>.pdf. Physical placement depends only on the file ID and format. Preserve names as metadata. Refiling a work never changes a reader path.'
+      }
+      covers = component 'Cover selection and replacement' {
+        #proposed
+        description 'One selection per reading unit across formats. Prefer a chosen image. Otherwise resolve the publication cover or show a title card. Reset clears the selection. Never write back to book files.'
+      }
+      artwork = data 'Selected cover artwork' {
+        #proposed
+        description 'Store each selected image once under attachments/covers/<shard>/<sha256>.<ext>. Preserve the original bytes. The catalog points to the current choice.'
+      }
+      previews = component 'Asynchronous Qt cover provider' {
+        #proposed
+        description 'Load visible covers and nearby rows on a bounded worker pool. Fit the full image to the physical pixel bounds, align the bottom edge and ignore stale results.'
+      }
+      previewCache = data 'Disposable local previews' {
+        #proposed
+        description 'Bounded lossless thumbnails keyed by source digest, physical size and render settings. Store locally in cache/covers-v1 inside the library. Exclude cache from the backup manifest and mirror. Rebuild on demand after restore.'
+      }
+      backup = component 'Manual backup and restore' {
+        description 'Manual one-way mirror. Capture a consistent catalog and matching files. Verify new bytes before publishing the file list. Reclaim obsolete data only after a verified handover. Restore separately to an empty destination.'
+      }
+    }
+    transfer = system 'rclone transfer adapter' {
+      #proposed
+      description 'Transfer immutable objects in batches. Reuse verified content after renames. Keep publish and cleanup separate. MEGA supplies client-side encryption. Optional crypt supports an independent key.'
+    }
+    mirror = system 'MEGA free storage' {
+      #proposed
+      description 'One current remote copy under the existing 20 GB allowance. Check actual free space before moving to the managed layout.'
+    }
+    managed.importer -> library 'Reads existing books, metadata and outstanding releases'
+    managed.importer -> calibre.annotations 'Resolves progress before changing paths'
+    managed.importer -> managed.core 'Imports holdings and curation data into a separate library'
+    managed.importer -> managed.files 'Stages bounded, verified copies of selected content'
+    managed.ui -> managed.recovery 'Opens a library or checks a restored copy'
+    managed.mcp -> managed.recovery 'Checks identity and compatibility before opening'
+    managed.recovery -> managed.catalog 'Checks schema, integrity, references and operation records'
+    managed.recovery -> managed.files 'Reconciles pending, missing and unreferenced files'
+    managed.ui -> managed.core 'Browses, curates and displays release notices'
+    managed.ui -> managed.backup 'Runs a manual backup or a separate restore'
+    managed.mcp -> managed.core 'Queries and proposes or applies revision-checked changes'
+    managed.core -> managed.catalog 'Transacts metadata, progress and release changes'
+    managed.core -> managed.files 'Publishes staged content and retires unused references'
+    managed.files -> managed.books 'Reads, checks and installs managed content'
+    managed.files -> managed.artwork 'Publishes and verifies cover originals'
+    managed.files -> managed.catalog 'Checks references and active operations before cleanup'
+    managed.core -> managed.covers 'Resolves, replaces or resets artwork for a book ID'
+    managed.covers -> managed.catalog 'Reads selected cover and publication source metadata'
+    managed.covers -> managed.files 'Stages and reuses validated artwork by digest'
+    managed.covers -> managed.artwork 'Reads the active custom original'
+    managed.covers -> managed.books 'Reads embedded art or an available first page'
+    managed.ui -> managed.previews 'Requests covers for visible books by source and pixel size'
+    managed.previews -> managed.covers 'Reads the active source on a cache miss'
+    managed.previews -> managed.previewCache 'Reuses and stores scaled previews'
+    managed.core -> managed.readers 'Opens a specific format and requests position evidence'
+    managed.readers -> calibre.reader 'Opens a readable EPUB by path'
+    managed.readers -> okular 'Opens managed PDF and CBZ files'
+    calibre.reader -> managed.books 'Can update embedded annotations'
+    managed.readers -> managed.books 'Checks embedded positions and content identity'
+    managed.readers -> calibre.annotations 'Checks path-based viewer positions'
+    managed.backup -> managed.catalog 'Captures a consistent database snapshot'
+    managed.backup -> managed.files 'Pins and stages all referenced files and original artwork'
+    managed.backup -> managed.recovery 'Validates restored data before activation'
+    managed.backup -> transfer 'Sends a validated file set or retrieves a restore'
+    transfer -> mirror 'Publishes one verified file set and removes superseded data'
+  }
+  views {
+    dynamic view managedStorage {
+      title 'Import, curation and one-way backup'
+      managed.importer -> library 'Read books, notes and release tracking'
+      managed.importer -> calibre.annotations 'Resolve progress at original paths'
+      managed.importer -> managed.core 'Create a separate library'
+      managed.importer -> managed.files 'Stage and verify selected book files and attachments'
+      managed.core -> managed.files 'Publish staged files under generated IDs'
+      managed.core -> managed.catalog 'Record IDs, relative paths and metadata'
+      managed.mcp -> managed.core 'Submit a metadata change with its expected revision'
+      managed.core -> managed.catalog 'Validate and commit the edit'
+      managed.ui -> managed.core 'Show the updated shelf'
+      managed.ui -> managed.backup 'Request a manual backup'
+      managed.backup -> managed.catalog 'Prepare a consistent database copy'
+      managed.backup -> managed.files 'Verify the exact files and covers in the catalog copy'
+      managed.backup -> transfer 'Check space and review planned changes'
+      transfer -> mirror 'Update the encrypted mirror'
+    }
+    dynamic view replaceCover {
+      title 'Replace a shelf cover without editing the publication'
+      managed.ui -> managed.core 'Choose a book and preview new artwork beside adjacent volumes'
+      managed.core -> managed.covers 'Submit the confirmed image with the expected book revision'
+      managed.covers -> managed.files 'Validate and hash the original'
+      managed.files -> managed.artwork 'Publish once or reuse the existing bytes'
+      managed.core -> managed.catalog 'Commit the selection only if the revision still matches'
+      managed.ui -> managed.core 'Refresh the changed book and obtain its new source key'
+      managed.ui -> managed.previews 'Request the fitted cover at the current display scale'
+      managed.previews -> managed.previewCache 'Look up the new preview key'
+      managed.previews -> managed.covers 'On a miss, request the selected original'
+      managed.covers -> managed.artwork 'Read the selected bytes'
+      managed.previews -> managed.previewCache 'Cache a lossless preview for reuse'
+    }
+    dynamic view managedReading {
+      title 'Read a managed EPUB and reconcile progress'
+      managed.ui -> managed.core 'Open the selected edition'
+      managed.core -> managed.catalog 'Resolve the relative path'
+      managed.core -> managed.readers 'Pass a stable file ID and the current path'
+      managed.readers -> calibre.reader 'Open the managed EPUB'
+      calibre.reader -> calibre.annotations 'Save the path-based position'
+      calibre.reader -> managed.books 'Embed progress when enabled and writable'
+      managed.readers -> managed.books 'Recheck text identity and embedded position after a stable change'
+      managed.readers -> calibre.annotations 'Compare viewer timestamps and positions'
+      managed.core -> managed.catalog 'Update progress for a compatible file revision or flag a conflict'
+      managed.ui -> managed.core 'Display the current position'
+    }
+  }
+}
+
+views {
+  view managedOverview {
+    title 'Desktop library, local readers and manual backup'
+    description 'The desktop and MCP entry points share one local C++ core. Only the backup adapter talks to remote storage.'
+    include library, managed.importer, managed.ui, managed.mcp, managed.core
+    include managed.recovery, managed.catalog, managed.files, managed.readers
+    include managed.covers, managed.previews, managed.backup, calibre, okular, transfer, mirror
+  }
+  view readingUnits of managed.catalog {
+    title 'Identity, placement and reading progress'
+    include managed.catalog.work, managed.catalog.section, managed.catalog.asset
+    include managed.catalog.membership, managed.catalog.group, managed.catalog.edition
+    include managed.catalog.file, managed.catalog.position, managed.catalog.source
+  }
+  view releaseWatch of managed.catalog {
+    title 'Watch policy and outstanding releases'
+    include managed.catalog.work, managed.catalog.group, managed.catalog.watch, managed.catalog.release
+  }
+}

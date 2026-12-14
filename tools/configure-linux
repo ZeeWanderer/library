@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# CMake/Ninja tracks source and build scripts. This checks inputs to cached
+# discovery that can change without touching those scripts.
+set -euo pipefail
+preset=$1
+dir=$2
+export CC="${CC:-clang}" CXX="${CXX:-clang++}"
+: "${VCPKG_ROOT:?Set VCPKG_ROOT to a bootstrapped vcpkg checkout}"
+if [[ $preset == linux ]]; then
+    : "${QT_ROOT_DIR:?Set QT_ROOT_DIR to the binary Qt desktop kit}"
+fi
+mkdir -p "$dir"
+stamp="$dir/.configure-state"
+cache="$dir/CMakeCache.txt"
+
+compiler() {
+    local -a cmd
+    read -r -a cmd <<< "$1"
+    local bin
+    bin=$(command -v "${cmd[0]}") || { echo "Missing build tool: ${cmd[0]}" >&2; return 1; }
+    stat -Lc '%n %s %y' "$bin"
+    # A distro ccache symlink may stay unchanged when GCC itself is replaced.
+    if [[ $(readlink -f "$bin") == */ccache ]]; then
+        type -aP "$(basename "$bin")" | xargs -d '\n' stat -Lc '%n %s %y'
+    fi
+    "${cmd[@]}" --version
+}
+
+toolchain() {
+    printf '%s\n' "${CC-}" "${CXX-}" "${CXXFLAGS-}" "${CFLAGS-}" "${LDFLAGS-}" \
+        "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${LIBRARY_PATH-}"
+    compiler "$CC"
+    compiler "$CXX"
+    if [[ $CXX == *clang* ]]; then compiler clang-scan-deps; fi
+    compiler cmake
+    compiler ninja
+}
+
+packages() {
+    local kit path prefix
+    kit=${QT_ROOT_DIR:-}
+    if [[ -z $kit && -f $cache ]]; then
+        kit=$(sed -n 's|^Qt6_DIR:[^=]*=\(.*\)/lib/cmake/Qt6$|\1|p' "$cache")
+    fi
+    printf '%s\n' "$preset" "$kit" "$VCPKG_ROOT" "${CMAKE_PREFIX_PATH-}" "${PKG_CONFIG_PATH-}" \
+        "${VCPKG_DEFAULT_TRIPLET-}" "${VCPKG_OVERLAY_PORTS-}" "${VCPKG_OVERLAY_TRIPLETS-}" \
+        "${PKG_CONFIG_LIBDIR-}" "${Qt6_DIR-}" "${Qt6_ROOT-}"
+    for path in CMake*Presets.json vcpkg*.json tools/configure-linux; do
+        sha256sum "$path"
+    done
+    # Include local package installations, even when the prefix is unchanged.
+    local -a prefixes paths
+    IFS=: read -r -a prefixes <<< "${CMAKE_PREFIX_PATH-}"
+    IFS=: read -r -a paths <<< "${PKG_CONFIG_PATH-}:${PKG_CONFIG_LIBDIR-}:${VCPKG_OVERLAY_PORTS-}:${VCPKG_OVERLAY_TRIPLETS-}"
+    for prefix in "${prefixes[@]}" "$kit"; do
+        case ${prefix%/} in ''|/usr|/usr/local) continue ;; esac
+        paths+=("$prefix"/{lib,lib64,include,share/cmake})
+    done
+    for path in "$VCPKG_ROOT/vcpkg" "$VCPKG_ROOT/scripts/buildsystems" \
+        "$dir"/vcpkg_installed/*/{share,lib,debug/lib,include} "${kit:+$kit/plugins}" "${kit:+$kit/qml}" \
+        "${paths[@]}" /usr/{,local/}lib{,64}/{cmake,pkgconfig} /usr/lib/*-linux-gnu/{cmake,pkgconfig} \
+        /usr/{,local/}share/{cmake,pkgconfig} /usr/lib/os-release /usr/lib/sysimage/rpm/rpmdb.sqlite \
+        /var/lib/rpm/rpmdb.sqlite /var/lib/dpkg/status /var/lib/pacman/local; do
+        [[ -e $path ]] || continue
+        find -H "$path" ! -type d -printf '%p %s %T@ %l\n'
+    done | LC_ALL=C sort
+}
+
+tools=$(toolchain | sha256sum)
+deps=$(packages | sha256sum)
+previous=()
+if [[ -f $stamp ]]; then mapfile -t previous < "$stamp"; fi
+if [[ ${FORCE_CONFIGURE:-0} != 1 && -f $cache && -f $dir/build.ninja && -f $dir/CMakeFiles/rules.ninja &&
+      -f $dir/build-Release.ninja && -f $dir/build-Debug.ninja &&
+      -f $dir/CMakeFiles/impl-Release.ninja && -f $dir/CMakeFiles/impl-Debug.ninja &&
+      ${previous[0]-} == "$tools" && ${previous[1]-} == "$deps" ]]; then
+    exit 0
+fi
+
+rebuild=false
+if [[ -f $dir/build.ninja && ${previous[0]-} != "$tools" ]]; then rebuild=true; fi
+echo "Configuring $preset (toolchain or dependency inputs changed)"
+rm -f "$stamp"
+cmake --fresh --preset "$preset"
+# In-place compiler upgrades can leave identical Ninja command lines. Clean
+# only after generating valid rules, even when retrying a failed configure.
+if $rebuild; then ninja -C "$dir" -t clean >/dev/null; fi
+# The first configure may install packages and resolve the actual Qt location.
+deps=$(packages | sha256sum)
+printf '%s\n' "$tools" "$deps" > "$stamp.new"
+mv "$stamp.new" "$stamp"

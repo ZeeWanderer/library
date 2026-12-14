@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="6" height="150" viewBox="0 0 6 150">
+  <defs>
+    <linearGradient id="crease">
+      <stop stop-opacity=".19"/>
+      <stop offset=".42" stop-color="#282828" stop-opacity=".045"/>
+      <stop offset=".56" stop-color="#505050" stop-opacity=".035"/>
+      <stop offset=".8" stop-opacity=".065"/>
+      <stop offset="1" stop-opacity=".068"/>
+    </linearGradient>
+    <linearGradient id="shade" x2="0" y2="1">
+      <stop stop-opacity="0"/>
+      <stop offset=".45" stop-opacity=".037"/>
+      <stop offset="1" stop-opacity=".099"/>
+    </linearGradient>
+  </defs>
+  <rect width="6" height="150" fill="url(#crease)"/>
+  <rect width="6" height="150" fill="url(#shade)"/>
+</svg>

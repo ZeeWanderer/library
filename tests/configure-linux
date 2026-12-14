@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Test the real wrapper against an isolated miniature CMake project. No SDK
+# changes, real system package updates or full Qt rebuilds are necessary.
+set -euo pipefail
+source_dir=$1
+sandbox=$(mktemp -d "$2/configure-test.XXXXXXXX")
+trap 'rm -rf -- "$sandbox"' EXIT
+cd "$sandbox"
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES FORCE_CONFIGURE
+export QT_ROOT_DIR="$PWD/kit" VCPKG_ROOT="$PWD/vcpkg"
+export PREFIX="$PWD/install" PRESET=linux
+export XDG_DATA_HOME="$PWD/data"
+export CMAKE_PREFIX_PATH="$PWD/local" PKG_CONFIG_PATH="$PWD/pc"
+export CXX="$PWD/compiler"
+mkdir -p tools kit/lib local/lib/cmake pc vcpkg/scripts/buildsystems
+cp "$source_dir/Makefile" .
+cp "$source_dir/tools/configure-linux" tools/
+printf '#!/bin/bash\nexec c++ "$@"\n' >compiler
+chmod +x compiler
+echo '{}' >vcpkg.json
+echo 'original' >sample
+cat >CMakePresets.json <<'JSON'
+{
+  "version": 5,
+  "configurePresets": [{
+    "name":"linux","generator":"Ninja Multi-Config","binaryDir":"${sourceDir}/research/build/linux",
+    "cacheVariables":{"CMAKE_CONFIGURATION_TYPES":"Release;Debug","CMAKE_CROSS_CONFIGS":"all"}
+  }],
+  "buildPresets": [{"name":"linux","configurePreset":"linux"}]
+}
+JSON
+cat >CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.24)
+project(Fixture NONE)
+file(APPEND "${CMAKE_SOURCE_DIR}/count" "configured\n")
+set(output "${CMAKE_BINARY_DIR}/$<CONFIG>/library$<$<CONFIG:Debug>:d>")
+add_custom_command(OUTPUT "${output}" COMMAND "${CMAKE_COMMAND}" -E copy
+    "${CMAKE_SOURCE_DIR}/sample" "${output}" DEPENDS sample)
+add_custom_target(build_sample ALL DEPENDS "${output}")
+file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library\n")
+install(FILES "${output}" DESTINATION bin)
+CMAKE
+
+check() {
+    make "$2"
+    if [[ $(wc -l <count) != "$1" ]]; then
+        echo "Unexpected number of CMake runs after $3" >&2
+        exit 1
+    fi
+}
+
+check 1 install creation
+test ! -e bin/libraryd
+test ! -e install/bin/libraryd
+test bin/library -ef research/build/linux/Release/library
+check 1 build both
+test bin/libraryd -ef research/build/linux/Debug/libraryd
+check 1 build unchanged
+check 1 desktop launcher
+grep -Fx "Exec=$PWD/bin/library" "$XDG_DATA_HOME/applications/library.desktop"
+# Keep initial installation and edit distinct on filesystems with coarse mtimes.
+touch -t 200001010000 install/bin/library
+echo 'changed' >sample
+check 1 install source-edit
+cmp sample install/bin/library
+cmp sample bin/library
+grep -Fx original bin/libraryd
+check 1 debug debug-only
+cmp sample bin/libraryd
+test ! -e install/bin/libraryd
+echo 'both' >sample
+check 1 build both-updated
+cmp sample bin/library
+cmp sample bin/libraryd
+echo 'v1' >pc/foo.pc
+check 2 build pkgconfig
+echo 'v2' >local/lib/cmake/ExampleConfig.cmake
+check 3 install local-package
+echo 'v3' >kit/lib/fixture.so
+check 4 build qt-kit
+echo '{"name":"example"}' >vcpkg.json
+check 5 build manifest
+mkdir -p research/build/linux/vcpkg_installed/x64-linux/include
+touch research/build/linux/vcpkg_installed/x64-linux/include/example.h
+check 6 install vcpkg-header
+echo '# updated executable' >>compiler
+check 7 install compiler
+check 7 build unchanged
+echo '# updated rules' >>CMakeLists.txt
+check 8 build cmakelists
+echo 'message(FATAL_ERROR "deliberate failure")' >>CMakeLists.txt
+if make FORCE_CONFIGURE=1 configure >failure.log 2>&1; then exit 1; fi
+grep -q 'deliberate failure' failure.log
+sed -i '$d' CMakeLists.txt
+# Count the failed run as well as the retry.
+check 10 install recovery
+check 10 install unchanged
+mkdir -p research/build/linux/vcpkg_installed/x64-linux/debug/lib
+touch research/build/linux/vcpkg_installed/x64-linux/debug/lib/debug.a
+check 11 build debug-library
+check 11 build unchanged
+rm research/build/linux/build-Debug.ninja
+check 12 build missing-debug-rules
