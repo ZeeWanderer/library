@@ -532,32 +532,54 @@ Item {
             anchors.centerIn: parent
             width: parent.width-28
             spacing: 8
+            readonly property real cellWidth: (width-2*themeGrid.spacing)/themeGrid.columns
             Row {
                 visible: ui.panel === "appearance" && !ui.document.fixedLayout
-                spacing: 4
+                spacing: themeGrid.spacing
                 PanelButton {
                     objectName: "readerSmaller"
                     Accessible.name: "Smaller text"
                     enabled: ui.reader.textSize > 13
                     text: "A"
                     font { family: "serif"; bold: false; pixelSize: 15 }
-                    width: Math.floor((body.width-resetType.width-8)/2)
+                    width: body.cellWidth
                     onClicked: ui.adjust(-1)
                 }
                 Key {
                     id: resetType
                     objectName: "readerResetText"
                     readonly property int defaultSize: ui.reader.initialFont()
+                    readonly property bool atDefault: ui.reader.textSize === defaultSize
                     plain: true
-                    width: 62
+                    width: body.cellWidth
                     height: 35
                     opacity: 1
-                    text: Math.round(100*ui.reader.textSize/defaultSize)+"%"
-                    Accessible.name: "Text size "+text
-                    hint: "Reset text size"
+                    padding: 0
+                    text: ui.reader.textSize+" pt"
+                    Accessible.name: "Text size "+text+(atDefault ? ", default" : "")
+                    hint: "Reset to "+defaultSize+" pt"
                     shortcutText: "Ctrl+0"
                     Accessible.description: hint+" ("+shortcutText+")"
-                    enabled: !ui.reader.automaticTextSize || ui.reader.textSize !== defaultSize
+                    enabled: !ui.reader.automaticTextSize || !atDefault
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: resetType.text
+                                color: ui.ink
+                                font { pixelSize: 14; bold: true }
+                            }
+                            Text {
+                                objectName: "readerDefaultSize"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                visible: resetType.atDefault
+                                text: "Default"
+                                color: ui.ink
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
                     onClicked: ui.reader.resetTextSize()
                 }
                 PanelButton {
@@ -566,11 +588,12 @@ Item {
                     enabled: ui.reader.textSize < 31
                     text: "A"
                     font { family: "serif"; bold: false; pixelSize: 22 }
-                    width: Math.ceil((body.width-resetType.width-8)/2)
+                    width: body.cellWidth
                     onClicked: ui.adjust(1)
                 }
             }
             Grid {
+                id: themeGrid
                 visible: ui.panel === "appearance"
                 columns: 3
                 spacing: 4
@@ -580,7 +603,7 @@ Item {
                         id: swatch
                         required property var modelData
                         objectName: "readerTheme"+modelData.key
-                        width: (body.width-8)/3
+                        width: body.cellWidth
                         text: modelData.label
                         padding: 0
                         Accessible.checkable: true

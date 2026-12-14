@@ -2004,16 +2004,35 @@ private slots:
         QTRY_COMPARE(controls->property("panel").toString(),"appearance");
         QTest::qWait(100);
         QVERIFY(view->grabWindow().save("reader-appearance.png"));
+        const auto captureType = [&](const QString &name) {
+            auto *panel = control("readerPopover");
+            QVERIFY(panel);
+            const auto frame = view->grabWindow();
+            const auto rect = panel->mapRectToScene(panel->boundingRect()).adjusted(-7,-20,7,9);
+            const auto scale = frame.devicePixelRatio();
+            QVERIFY(frame.copy(QRectF(rect.topLeft()*scale,rect.size()*scale).toAlignedRect()).save(name));
+        };
+        captureType("reader-font-default.png");
         const int originalSize = view->property("textSize").toInt();
-        auto *percent = control("readerResetText");
-        QVERIFY(percent);
-        QCOMPARE(percent->property("text").toString(),"100%");
+        auto *sizeLabel = control("readerResetText");
+        QVERIFY(sizeLabel && control("readerDefaultSize"));
+        QCOMPARE(sizeLabel->property("text").toString(),QString::number(originalSize)+" pt");
+        const auto aligned = [&](const char *button, const char *theme) {
+            auto *a = control(button);
+            auto *b = control(theme);
+            return a && b && a->width() == b->width() && a->mapToScene(QPointF{}).x() == b->mapToScene(QPointF{}).x();
+        };
+        QVERIFY(aligned("readerSmaller","readerTheme0"));
+        QVERIFY(aligned("readerResetText","readerTheme1"));
+        QVERIFY(aligned("readerLarger","readerTheme3"));
         click("readerLarger");
         QCOMPARE(view->property("textSize").toInt(),originalSize+1);
-        QCOMPARE(percent->property("text").toString(),
-                 QString::number(qRound(100.*(originalSize+1)/originalSize))+"%");
+        QCOMPARE(sizeLabel->property("text").toString(),QString::number(originalSize+1)+" pt");
+        QVERIFY(!control("readerDefaultSize"));
+        QCOMPARE(sizeLabel->property("hint").toString(),"Reset to "+QString::number(originalSize)+" pt");
         QTRY_VERIFY(view->property("ready").toBool());
-        QTest::mouseMove(view,percent->mapToScene(percent->boundingRect().center()).toPoint());
+        captureType("reader-font-adjusted.png");
+        QTest::mouseMove(view,sizeLabel->mapToScene(sizeLabel->boundingRect().center()).toPoint());
         QTRY_VERIFY(control("readerHint"));
         const auto location = document->location();
         const auto pageCount = document->count();
@@ -2238,7 +2257,8 @@ private slots:
         click("readerTheme1");
         click("readerResetText");
         QVERIFY(view->property("automaticTextSize").toBool());
-        QCOMPARE(control("readerResetText")->property("text").toString(),"100%");
+        QCOMPARE(control("readerResetText")->property("text").toString(),view->property("textSize").toString()+" pt");
+        QVERIFY(control("readerDefaultSize"));
         QCOMPARE(view->property("theme").toInt(),1);
         QTRY_VERIFY(doc->available());
         QCOMPARE(doc->location(),location);
