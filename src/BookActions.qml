@@ -7,6 +7,7 @@ Item {
     id: actions
     required property var shelf
     required property var entries
+    required property real interfaceScale
     property bool selecting: false
     property var chosen: ({})
     property int anchor: -1
@@ -232,14 +233,29 @@ Item {
                 y: 40; width: 142; height: 194
                 Image {
                     id: preview
-                    anchors { fill: parent; margins: 7; bottomMargin: 41 }
+                    objectName: "detailCover"
+                    readonly property real density: actions.interfaceScale * Screen.devicePixelRatio
+                    readonly property rect box: Qt.rect(7, 7, jacket.width - 14, jacket.height - 48)
+                    readonly property real factor: Math.min(density, 600 / box.width)
+                    readonly property int boxWidth: Math.round(box.width * factor)
+                    readonly property int boxHeight: Math.round(box.height * factor)
+                    readonly property bool fitted: !editor.picture
+                    width: (fitted ? sourceSize.width : boxWidth) / factor
+                    height: (fitted ? sourceSize.height : boxHeight) / factor
+                    function snap(origin: real, offset: real): real {
+                        return Math.round((origin + offset) * density) / density - origin
+                    }
+                    x: snap(editor.contentItem.parent.x + editor.contentItem.x + jacket.x, box.x + (box.width - width) / 2)
+                    y: snap(editor.contentItem.parent.y + editor.contentItem.y + jacket.y, box.y + (box.height - height) / 2)
                     readonly property string key: (editor.cover === "reset" ? actions.subject?.originalCoverKey
                                                                            : actions.subject?.coverKey) || ""
                     source: editor.visible ? editor.picture || (key
-                            ? "image://covers/" + key + "-" + Math.min(600, Math.ceil(width * Screen.devicePixelRatio)) : "") : ""
+                            ? "image://covers/" + key + "-" + boxWidth + "x" + boxHeight : "") : ""
+                    mipmap: !!editor.picture
+                    smooth: !fitted || factor < density
                     cache: !editor.picture
                     asynchronous: true
-                    fillMode: Image.PreserveAspectFit
+                    fillMode: fitted ? Image.Stretch : Image.PreserveAspectFit
                 }
                 Rectangle {
                     visible: preview.status === Image.Null || preview.status === Image.Error || preview.sourceSize.width === 1

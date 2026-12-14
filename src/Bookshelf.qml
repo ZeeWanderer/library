@@ -42,7 +42,13 @@ Item {
     // Leave a glimpse of the back below the last board. The next cover
     // would start 20 points into a new row.
     readonly property int endClearance: 20
-    readonly property int coverWidth: Math.min(600, Math.ceil(wood.bookWidth * interfaceScale * Screen.devicePixelRatio))
+    // Fit in physical pixels once. Both dimensions round independently at
+    // fractional zoom, so the width alone cannot predict a tall cover's size.
+    readonly property real density: interfaceScale * Screen.devicePixelRatio
+    readonly property real coverScale: Math.min(density, 600 / wood.bookWidth)
+    readonly property size coverBox: Qt.size(Math.round(wood.bookWidth * coverScale),
+                                             Math.round(wood.bookHeight * coverScale))
+    function snap(value: real): real { return Math.round(value * density) / density }
     clip: true
 
     function stopMotion() {
@@ -241,7 +247,7 @@ Item {
                 const row = ascending ? firstRow - 3 : lastVisible + 1
                 const items = surface.entries.slice(Math.max(0, row * wood.columns),
                                                     Math.max(0, (row + 2) * wood.columns))
-                surface.shelf.anticipate(items.map(item => item.coverKey), surface.coverWidth)
+                surface.shelf.anticipate(items.map(item => item.coverKey), surface.coverBox)
             }
             onFirstRowChanged: {
                 ascending = firstRow < lastRow
@@ -252,7 +258,7 @@ Item {
             onCellWidthChanged: Qt.callLater(warm)
             Connections {
                 target: surface
-                function onCoverWidthChanged() { Qt.callLater(grid.warm) }
+                function onCoverBoxChanged() { Qt.callLater(grid.warm) }
             }
             readonly property real endY: originY + contentHeight + bottomMargin - height
             onDragStarted: surface.stopMotion()
@@ -298,12 +304,21 @@ Item {
                     Behavior on scale { NumberAnimation { duration: 100 } }
                     readonly property bool hasArt: cover.status === Image.Ready && cover.sourceSize.width > 1
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 22
-                    x: wood.columns === 1 ? (tile.width - width) / 2
-                       : wood.sideInset + Math.round((tile.index % wood.columns) * wood.stride)
-                         + Math.round((wood.bookWidth - width) / 2) - tile.x
-                    width: hasArt ? cover.paintedWidth : Math.round(100 * surface.zoom)
-                    height: hasArt ? cover.paintedHeight : wood.bookHeight
+                    // Anchor the resting jacket to the screen grid. Keep
+                    // fractional positions throughout a scroll or drag.
+                    anchors.bottomMargin: {
+                        if (surface.moving || grid.dragging) return 22
+                        const base = surface.material.header + tile.y - grid.contentY + tile.height - 22
+                        return 22 + base - surface.snap(base)
+                    }
+                    x: {
+                        const slot = wood.columns === 1 ? tile.width / 2
+                            : wood.sideInset + (tile.index % wood.columns) * wood.stride + wood.bookWidth / 2
+                        const inset = surface.material.inset
+                        return surface.snap(inset + slot - width / 2) - inset - tile.x
+                    }
+                    width: hasArt ? cover.sourceSize.width / surface.coverScale : Math.round(100 * surface.zoom)
+                    height: hasArt ? cover.sourceSize.height / surface.coverScale : wood.bookHeight
                     radius: 2
                     opacity: tile.modelData.available ? 1 : 0.55
                     color: ["#66362b", "#2b565a", "#405272", "#755636"][tile.modelData.fileId.charCodeAt(0) % 4]
@@ -356,14 +371,13 @@ Item {
                     Image {
                         id: cover
                         objectName: "bookCover"
-                        width: wood.bookWidth; height: wood.bookHeight
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom
+                        anchors.fill: parent
                         source: tile.modelData.coverKey
-                                ? "image://covers/" + tile.modelData.coverKey + "-" + surface.coverWidth : ""
+                                ? "image://covers/" + tile.modelData.coverKey + "-"
+                                  + surface.coverBox.width + "x" + surface.coverBox.height : ""
                         asynchronous: true
-                        fillMode: Image.PreserveAspectFit
-                        verticalAlignment: Image.AlignBottom
+                        smooth: surface.moving || grid.dragging || book.scale !== 1
+                                || surface.coverScale < surface.density
                     }
                     Image {
                         width: 6

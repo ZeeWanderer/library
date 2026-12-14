@@ -189,6 +189,18 @@ private slots:
         book.jump(17);
         QTRY_COMPARE(book.position(),17);
         QCOMPARE(book.image(17).size(),first.size());
+        const auto cursor = book.location();
+        const int count = book.count();
+        // Moving to a denser monitor changes the raster, never the passage.
+        for (const auto density : {1.25,2.0,1.0}) {
+            book.repaginate({500,694},{500,694},19,density);
+            QTRY_VERIFY(book.available());
+            QCOMPARE(book.position(),17);
+            QCOMPARE(book.location(),cursor);
+            QCOMPARE(book.count(),count);
+            const QSize grid = QSize(500,694)*density;
+            QCOMPARE(book.image(17).size(),density == 2 ? grid : grid*2);
+        }
         QVERIFY(book.error().isEmpty());
     }
 

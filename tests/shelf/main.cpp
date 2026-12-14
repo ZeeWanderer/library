@@ -220,6 +220,78 @@ private slots:
         }
     }
 
+    void coverPixels()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
+        const auto root = temp.filePath(".library");
+        Catalog::create(root);
+        QImage art(720,1080,QImage::Format_RGB32);
+        art.fill(Qt::white);
+        QPainter painter(&art);
+        painter.setFont(QFont("serif",55,QFont::Normal,true));
+        for (int y=120; y<1080; y+=105)
+            painter.drawText(55,y,"A Winter Letter");
+        painter.end();
+        QBuffer buffer;
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(art.save(&buffer,"PNG"));
+        const auto path = temp.filePath("cover.epub");
+        writeBook(path,buffer.data());
+        Catalog(root).importFile({path,"Books"});
+        auto *covers = new Covers;
+        Shelf shelf(covers);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("covers",covers);
+        engine.setInitialProperties({{"shelf",QVariant::fromValue(&shelf)}});
+        engine.load(QUrl::fromLocalFile(qml));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        shelf.open(QUrl::fromLocalFile(root));
+        QTRY_VERIFY(!shelf.busy());
+        QTRY_VERIFY(hasCover(window->contentItem()));
+        auto *actions = window->findChild<QQuickItem *>("bookActions");
+        QVERIFY(actions);
+        const auto check = [&](const QString &name, QSize box) {
+            auto *item = visibleControl(window->contentItem(),name);
+            QVERIFY(item);
+            const auto dpr = window->devicePixelRatio();
+            const auto scale = window->property("interfaceScale").toReal()*dpr;
+            const QSize pixels = art.size().scaled(box*scale,Qt::KeepAspectRatio);
+            QTRY_COMPARE(item->property("sourceSize").toSize(),pixels);
+            QTRY_COMPARE(item->property("status").toInt(),1);
+            covers->waitForDone();
+            const auto file = item->property("source").toUrl().fileName();
+            const QImage cache(root+"/cache/covers-v1/"+file+".png");
+            QCOMPARE(cache.size(),pixels);
+            const auto frame = window->grabWindow();
+            const auto bounds = item->mapRectToScene(item->boundingRect());
+            QCOMPARE((bounds.size()*dpr).toSize(),pixels);
+            const auto origin = bounds.topLeft()*dpr;
+            // The binding and the shelf shadow extend only into the margins.
+            // A half-pixel origin can round either way, but every stroke in
+            // the middle must match a single cached pixel.
+            const QRect middle(pixels.width()/4,pixels.height()/3,pixels.width()/2,pixels.height()/3);
+            const auto text = cache.copy(middle).convertToFormat(QImage::Format_RGB32);
+            bool exact = false;
+            for (int x : {qFloor(origin.x()),qCeil(origin.x())})
+                for (int y : {qFloor(origin.y()),qCeil(origin.y())})
+                    exact |= frame.copy(middle.translated(x,y)).convertToFormat(QImage::Format_RGB32) == text;
+            QVERIFY2(exact,qPrintable(name));
+        };
+        for (double step : {0.,5.,20.}) {
+            QVERIFY(QMetaObject::invokeMethod(window,"interfaceBy",Q_ARG(double,step)));
+            check("bookCover",{111,150});
+            QVERIFY(QMetaObject::invokeMethod(actions,"edit",Q_ARG(QVariant,shelf.entries().first())));
+            QTRY_VERIFY(visibleControl(window->contentItem(),"detailCover"));
+            check("detailCover",{128,146});
+            QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("bookEditor"),"close"));
+            QTRY_VERIFY(!visibleControl(window->contentItem(),"detailCover"));
+        }
+    }
+
     void coverCache()
     {
         QTemporaryDir temp;
@@ -239,29 +311,29 @@ private slots:
         const auto key = books.first().coverKey;
         QCOMPARE(key.size(),64);
         const auto cache = root + "/cache/covers-v1/";
-        const auto saved = cache + key + "-100.png";
+        const auto saved = cache + key + "-100x135.png";
         {
             Covers provider;
             provider.setBooks(root,books);
-            provider.anticipate({key,key},100);
+            provider.anticipate({key,key},{100,135});
             provider.waitForDone();
             QCOMPARE(provider.stats().warmed,1);
             QCOMPARE(provider.stats().decoded,1);
             QCOMPARE(provider.stats().written,1);
             QCOMPARE(QImage(saved).size(),QSize(100,130));
-            QScopedPointer<QQuickImageResponse> hit(provider.requestImageResponse(key+"-100",{}));
+            QScopedPointer<QQuickImageResponse> hit(provider.requestImageResponse(key+"-100x135",{}));
             provider.waitForDone();
             QCOMPARE(provider.stats().memory,1);
             QScopedPointer<QQuickTextureFactory> texture(hit->textureFactory());
             QCOMPARE(texture->textureSize(),QSize(100,130));
-            provider.anticipate({key},200);
+            provider.anticipate({key},{200,270});
             provider.waitForDone();
             QCOMPARE(provider.stats().decoded,2);
             QCOMPARE(provider.stats().bytes,100*130*4 + 200*260*4);
             // Reversing scroll direction can make just-cancelled art visible.
             // Each replacement must still receive a full cover.
             for (int width = 101; width < 113; ++width) {
-                const auto id = key + "-" + QString::number(width);
+                const auto id = key + "-" + QString::number(width) + "x155";
                 QScopedPointer<QQuickImageResponse> first(provider.requestImageResponse(id,{}));
                 first->cancel();
                 QScopedPointer<QQuickImageResponse> again(provider.requestImageResponse(id,{}));
@@ -274,7 +346,7 @@ private slots:
         {
             Covers provider;
             provider.setBooks(root,books);
-            provider.anticipate({key},100);
+            provider.anticipate({key},{100,135});
             provider.waitForDone();
             QCOMPARE(provider.stats().disk,1);
             QCOMPARE(provider.stats().decoded,0);
@@ -286,7 +358,7 @@ private slots:
         {
             Covers provider;
             provider.setBooks(root,books);
-            provider.anticipate({key},100);
+            provider.anticipate({key},{100,135});
             provider.waitForDone();
             QCOMPARE(provider.stats().decoded,1);
             QCOMPARE(QImage(saved).size(),QSize(100,130));
@@ -295,7 +367,7 @@ private slots:
         QVERIFY(QFile::link(temp.path(),root+"/cache"));
         Covers provider;
         provider.setBooks(root,books);
-        provider.anticipate({key},100);
+        provider.anticipate({key},{100,135});
         provider.waitForDone();
         QCOMPARE(provider.stats().decoded,1);
         QCOMPARE(provider.stats().written,0);
@@ -1785,6 +1857,40 @@ private:
         QTest::mouseClick(view,Qt::RightButton,{},point);
         QTRY_VERIFY(control("readerFullscreen"));
     }
+    void checkInk(const QImage &frame, const QImage &page)
+    {
+        // The fixture prints black on transparent paper. Check partial strokes
+        // through both the leaf sampler and the final page-turn shader.
+        const auto dpr = frame.devicePixelRatio();
+        const QSize pixels = view->property("pageLayout").toSize() * (view->property("pageUnit").toReal()*dpr);
+        const int samples = page.size() == pixels ? 1 : 2;
+        QCOMPARE(page.size(),pixels*samples);
+        const QSize spread = view->property("spreadPixels").toSize();
+        const auto cover = view->property("coverRect").toRect();
+        const QPoint origin = (cover.topLeft() + QPoint(view->property("insetX").toInt(),
+                                                       view->property("insetY").toInt()))*dpr
+            + QPoint(qRound((spread.width()/2.0-pixels.width())/2),qRound(view->property("textTop").toReal()*dpr));
+        const auto *scrubber = control("pageScrubber");
+        QVERIFY(scrubber);
+        QVERIFY(origin.y()+pixels.height() <= qRound(scrubber->mapToScene(QPointF()).y()*dpr)+1);
+        int edges = 0;
+        double error = 0;
+        for (int y=pixels.height()/6; y<3*pixels.height()/4; ++y) {
+            for (int x=pixels.width()/6; x<5*pixels.width()/6; ++x) {
+                int coverage = 0;
+                for (int j=0; j<samples; ++j)
+                    for (int i=0; i<samples; ++i)
+                        coverage += qAlpha(page.pixel(x*samples+i,y*samples+j));
+                const int full = 255*samples*samples;
+                if (coverage == 0 || coverage == full) continue;
+                const double paper = 248.0*(full-coverage)/full;
+                error += qAbs(qGray(frame.pixel(origin+QPoint(x,y)))-paper);
+                ++edges;
+            }
+        }
+        QVERIFY(edges > 100);
+        QVERIFY2(error/edges < 2,qPrintable(QString::number(error/edges)));
+    }
 private slots:
     void initTestCase()
     {
@@ -1819,6 +1925,7 @@ private slots:
         auto *document = view->findChild<ReaderDocument *>("readerDocument");
         QVERIFY(controls && document);
         const QRect cover = view->property("coverRect").toRect();
+        checkInk(original,document->image(1));
         QCOMPARE(view->mask().boundingRect(),cover);
         const auto captureCover = [&](const QImage &frame, int theme) {
             const auto dpr = frame.devicePixelRatio();

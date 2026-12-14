@@ -160,7 +160,7 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
         // Spine restrictions are known only after reading the package.
         // Pick the matching viewport before asking the renderer for any pixels.
         if (initial && result.single) layout.size = singlePage;
-        if (result.fixed) layout = {};
+        if (result.fixed) layout = {.fixed = true};
         result.layout = layout;
         const auto show = [&](int page, const ReaderRenderer::Pages &pages) {
             result.pages = pages;
@@ -271,11 +271,11 @@ void ReaderDocument::search(const QString &term)
     watcher->setFuture(QtConcurrent::run([index=index,term,token] { return index.search(term,token); }));
 }
 
-void ReaderDocument::repaginate(QSize page, QSize singlePage, int font)
+void ReaderDocument::repaginate(QSize page, QSize singlePage, int font, qreal pixelsPerUnit)
 {
     if (fixed) return;
     openingSingle = singlePage.expandedTo(QSize(300,300));
-    const PageLayout target{page.expandedTo(QSize(300,300)),std::clamp(font,13,31)};
+    const PageLayout target{page.expandedTo(QSize(300,300)),std::clamp(font,13,31),pixelsPerUnit};
     if (target == wanted) return;
     wanted = target;
     if (path.isEmpty()) return;
@@ -408,8 +408,11 @@ void ReaderDocument::prepare()
         if (request.isEmpty()) return;
     }
     ReadingIndex reuse;
-    if (reflowing() && wanted == previous.layout && !previous.index.pages.isEmpty()) {
-        reuse = previous.index;
+    if (reflowing()) {
+        if (wanted.sameFlow(layout)) reuse = index;
+        else if (wanted.sameFlow(previous.layout)) reuse = previous.index;
+    }
+    if (!reuse.pages.isEmpty()) {
         const int target = std::clamp(reuse.pageAt(cursor),1,int(reuse.pages.size()));
         const int first = target - (target-1)%2;
         request << first;
@@ -570,7 +573,12 @@ QSGNode *ReaderLeaf::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         node->setOwnsTexture(true);
         node->setFiltering(QSGTexture::Linear);
     }
-    const auto size = QSizeF(sheet.size()).scaled(boundingRect().size(),Qt::KeepAspectRatio);
+    // The two axes can differ by a fraction of a logical pixel when the
+    // enclosing spread is rounded to physical pixels. Don't letterbox that
+    // fraction back into the text. Still fit old pages while resizing.
+    auto size = QSizeF(sheet.size()).scaled(boundingRect().size(),Qt::KeepAspectRatio);
+    if (width()-size.width() < 1 && height()-size.height() < 1)
+        size = boundingRect().size();
     node->setRect(QRectF((width()-size.width())/2,(height()-size.height())/2,size.width(),size.height()));
     return node;
 }

@@ -88,7 +88,8 @@ void trim(const QString &path)
 {
     if (!safeDirectory(path, false))
         return;
-    static const QRegularExpression pattern("^[a-f0-9]{64}-[0-9]{1,3}\\.png$");
+    // Include the old width-only thumbnails in the same eviction budget.
+    static const QRegularExpression pattern("^[a-f0-9]{64}-[0-9]{1,3}(?:x[0-9]{1,3})?\\.png$");
     qint64 bytes = 0;
     const auto entries = QDir(path).entryInfoList({"*.png"}, QDir::Files | QDir::NoSymLinks, QDir::Time);
     for (const auto &file : entries) {
@@ -173,14 +174,14 @@ QQuickImageResponse *Covers::requestImageResponse(const QString &id, const QSize
     return response;
 }
 
-void Covers::anticipate(const QStringList &keys, int width)
+void Covers::anticipate(const QStringList &keys, QSize box)
 {
     QMutexLocker lock(&mutex);
     ahead.clear();
     for (const auto &source : keys) {
         if (!sources.contains(source))
             continue;
-        const QString key = source + '-' + QString::number(width);
+        const QString key = source + '-' + QString::number(box.width()) + 'x' + QString::number(box.height());
         ahead.insert(key);
         submit(key, nullptr);
     }
@@ -231,9 +232,9 @@ void Covers::prepare(const QString &key)
     bool disk = false;
     QImage image;
     if (!path.isEmpty()) {
-        const int width = key.section('-',1).toInt();
-        if (width > 0 && width <= 600) {
-            const QSize box(width,(width * 150 + 110) / 111);
+        const auto dimensions = key.section('-',1);
+        const QSize box(dimensions.section('x',0,0).toInt(),dimensions.section('x',1).toInt());
+        if (!box.isEmpty() && box.width() <= 600 && box.height() <= 820) {
             if (!cache.isEmpty())
                 image = preview(cache,key,box);
             disk = !image.isNull();

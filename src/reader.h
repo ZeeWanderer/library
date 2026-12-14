@@ -52,7 +52,7 @@ public:
                           const QString &libraryRoot, const QString &libraryId);
     Q_INVOKABLE void settle(int page);
     Q_INVOKABLE void jump(int page, const QString &location = {});
-    Q_INVOKABLE void repaginate(QSize page, QSize singlePage, int font);
+    Q_INVOKABLE void repaginate(QSize page, QSize singlePage, int font, qreal pixelsPerUnit = 1);
     Q_INVOKABLE void choose(const QUrl &url);
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void mark(int page, const QString &kind, const QString &body, const QString &existing = {});

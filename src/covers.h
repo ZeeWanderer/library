@@ -14,7 +14,7 @@ public:
     ~Covers() override;
     void setBooks(const QString &folder, const QList<Book> &books);
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &) override;
-    void anticipate(const QStringList &keys, int width);
+    void anticipate(const QStringList &keys, QSize box);
     struct Stats {
         int memory = 0, disk = 0, decoded = 0, warmed = 0, written = 0;
         qsizetype bytes = 0;

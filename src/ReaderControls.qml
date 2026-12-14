@@ -9,6 +9,8 @@ Item {
     required property var document
     required property ReaderThemes themes
     property bool shown: true
+    // Keep this boundary stable when the reader hides its controls.
+    readonly property real scrubberTop: scrub.y
     property bool directory: false
     onDirectoryChanged: hints.clear()
     property int tab: 0

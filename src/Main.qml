@@ -530,6 +530,7 @@ ApplicationWindow {
         BookActions {
             id: actions
             objectName: "bookActions"
+            interfaceScale: win.interfaceScale
             anchors.fill: parent
             shelf: win.shelf
             entries: shelves.currentPage.entries

@@ -5,6 +5,7 @@ layout(std140, binding = 0) uniform Params {
     mat4 qt_Matrix;
     float qt_Opacity;
     vec2 canvas;
+    vec4 spreadRect;
     vec2 inset;
     float columns;
     float progress;
@@ -45,7 +46,7 @@ float paperCut(float spine, bool bottom) {
     return (bottom ? 7.9 : 5.9) + 5.2*exp(-spine/8.5);
 }
 float foreInset() {
-    return u.columns > 1.0 ? 28.0 : 31.5;
+    return u.columns > 1.0 ? 28.0 : 32.0;
 }
 float clothExtent(float width) {
     return (u.columns > 1.0 ? 0.275 : 0.59)*width;
@@ -118,37 +119,52 @@ vec3 coverSurface(vec2 p, vec2 size, float spine, float y, float edge,
     return board*mix(mix(bevel,lip,wrap),1.0,joint);
 }
 
-// Union of the projecting page edges. Use one contour for the silhouette
-// and the contact shadow, so the shadow follows each step at the corners.
+// The exposed groups of leaves get narrower towards the cover. The
+// fore-edge on a single page has a little more room than on a spread.
+// Each pair gives the inset from the board and the step below the top sheet.
+const vec2 spreadLedges[6] = vec2[](
+    vec2(11.0,10.5), vec2(12.5,9.0), vec2(14.0,7.5),
+    vec2(16.5,6.0), vec2(19.5,4.0), vec2(23.0,2.0));
+const vec2 singleLedges[6] = vec2[](
+    vec2(12.5,12.5), vec2(14.0,10.5), vec2(16.0,8.5),
+    vec2(19.0,6.0), vec2(22.5,3.5), vec2(26.5,1.5));
+
 vec3 bookEdge(vec3 paper, vec2 p, vec2 size, float spine, float fore,
               float y, float edge, float pixel, bool bottom) {
     if (fore > 34.0 && y > 22.0) return paper;
-    bool spread = u.columns > 1.0;
-    float band = spread ? 3.5 : 3.8;
-    float first = foreInset()-5.0*band;
     float cut = paperCut(spine,bottom);
     float gap = cut-y;
-    float leaf = (fore-first)/band;
-    if (leaf < 5.0) {
-        gap = cornerDistance(vec2(first-fore,cut+10.0-y));
-        for (int i=1; i<=5; ++i) {
-            vec2 corner = vec2(first+float(i)*band-fore,cut+2.0*float(5-i)-y);
-            gap = min(gap,cornerDistance(corner));
+    vec3 block = paper;
+    if (fore < foreInset()+pixel) {
+        bool spread = u.columns > 1.0;
+        gap = cornerDistance(vec2(foreInset()-fore,gap));
+        // Work outwards, projecting the shadow of each overhang onto the
+        // leaf immediately below it. Carry it round the stepped corners.
+        for (int i=5; i>=0; --i) {
+            vec2 ledge = spread ? spreadLedges[i] : singleLedges[i];
+            float below = cornerDistance(vec2(ledge.x-fore,cut+ledge.y-y));
+            float reveal = clamp(0.5 + gap/pixel,0.0,1.0);
+            // The broad outer cut catches light. The thin shadow is only
+            // on the side facing the next group, never a symmetric groove.
+            float contact = 1.0-smoothstep(-0.25,1.7,gap);
+            float light = 0.79 + 0.041*float(i) - 0.29*contact;
+            float rim = 1.0-smoothstep(0.0,0.5+pixel,abs(below));
+            float dark = 0.69 - 0.034*float(i) - 0.27*contact + 0.58*rim;
+            vec3 stock = u.stockTint.rgb * mix(light,dark,u.night);
+            block = mix(block,stock,reveal);
+            gap = min(gap,below);
         }
     }
-    float depth = clamp(leaf/5.0,0.0,1.0);
-    float groove = abs(fract(leaf+0.5)-0.5)*band;
-    float shade = 1.0-smoothstep(0.08,0.96+0.24*pixel,groove);
-    vec3 stock = u.stockTint.rgb*(0.77+0.23*depth-0.19*shade);
-    stock *= 1.0-u.night*(0.37*depth+0.16*shade);
-    vec3 block = mix(stock,paper,smoothstep(-0.5*pixel,0.5*pixel,(leaf-5.0)*band));
     block *= 1.0-0.14*exp(2.7*min(0.0,gap));
     if (gap < -0.5*pixel) return block;
 
     vec3 board = coverSurface(p,size,spine,y,edge,pixel,bottom);
     // Pages cast a longer shadow over the foot than over the head.
-    float underneath = bottom ? 1.0-smoothstep(0.0,12.0,y-cut) : 0.0;
-    float occlusion = mix(0.38,0.62,underneath)*exp(-max(gap,0.0)/mix(1.25,3.6,underneath));
+    float corners = 1.0-smoothstep(0.0,foreInset(),fore);
+    float underneath = bottom ? smoothstep(9.0,20.0,fore)*(1.0-smoothstep(8.0,13.0,y-cut)) : 0.0;
+    float occlusion = mix(0.38,0.72,underneath)*exp(-max(gap,0.0)/mix(1.25,3.1,underneath));
+    // A tight contact line follows the cuts where paper meets the board.
+    occlusion += (1.0-occlusion)*0.26*corners*exp(-max(gap,0.0)/pixel);
     board *= 1.0-occlusion;
     return mix(board,block,clamp(0.5-gap/pixel,0.0,1.0));
 }
@@ -261,8 +277,8 @@ void main() {
     p /= scale;
     float x = min(p.x,size.x-p.x);
     float y = min(p.y,size.y-p.y);
-    vec2 inset = floor(vec2(25.0,5.5)*scale + 0.5)/scale;
-    vec2 inner = size-2.0*inset;
+    vec2 inset = u.spreadRect.xy/scale;
+    vec2 inner = u.spreadRect.zw/scale;
     bool spread = u.columns > 1.0;
     bool bottom = p.y > 0.5*size.y;
     float spine = abs(p.x-u.binding*size.x);
@@ -284,7 +300,11 @@ void main() {
         roll = locateRoll(uv,h);
         revealed = roll.distanceToBend > 0.0 && roll.point.x > 0.0;
     }
-    vec3 resting = revealed ? texture(nextMap,clamp(uv,0.0,1.0)).rgb : texture(currentMap,clamp(uv,0.0,1.0)).rgb;
+    // The spread already contains device-pixel coverage. Fractional window
+    // scaling must not filter it again. Only the curved sheet needs filtering.
+    ivec2 grid = textureSize(currentMap,0);
+    ivec2 cell = clamp(ivec2(uv*vec2(grid)),ivec2(0),grid-1);
+    vec3 resting = revealed ? texelFetch(nextMap,cell,0).rgb : texelFetch(currentMap,cell,0).rgb;
     vec4 result = vec4(0.0);
     if (alpha > 0.0) {
         vec3 color = bookEdge(tone(resting)*lighting,p,size,spine,fore,y,edge,pixel,bottom);

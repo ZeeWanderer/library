@@ -9,6 +9,13 @@
 struct PageLayout {
     QSize size{500,694};
     int font = 19;
+    // Sampling density changes the cached pictures, never text locations.
+    qreal pixelsPerUnit = 1;
+    bool fixed = false;
+    bool sameFlow(const PageLayout &other) const
+    {
+        return size == other.size && font == other.font && fixed == other.fixed;
+    }
     bool operator==(const PageLayout &) const = default;
 };
 

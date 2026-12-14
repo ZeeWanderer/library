@@ -89,17 +89,26 @@ Window {
     // The engine uses points. Let text occupy the available leaf at the
     // same scale in every window shape, with space for the header and folio.
     readonly property real pageUnit: 0.93
-    readonly property int typeWidth: bookWidth-2*Math.round(25*paperScale)
+    readonly property real dpr: Screen.devicePixelRatio
+    readonly property int insetX: Math.round(25*paperScale)
+    readonly property int insetY: Math.round(5.5*paperScale)
+    readonly property int typeWidth: bookWidth-2*insetX
+    readonly property int typeHeight: bookHeight-2*insetY
     readonly property int pageWidth: Math.round(typeWidth*0.955/(columns*pageUnit))
-    readonly property int pageHeight: Math.round((bookHeight-2*Math.round(5.5*paperScale)
-        - Math.max(88,bookHeight*0.121))/pageUnit)
+    readonly property real textTop: Math.max(44,bookHeight*0.0605)
+    readonly property int pageHeight: Math.floor((controls.scrubberTop-insetY-textTop)/pageUnit)
     readonly property size pageLayout: Qt.size(pageWidth,pageHeight)
     readonly property size singleLayout: Qt.size(Math.round(typeWidth*0.955/pageUnit),pageHeight)
+    // Keep layout in points. Snap both the leaf and its enclosing texture
+    // to the same device grid, including fractional Wayland scales.
+    readonly property size spreadPixels: Qt.size(Math.round(typeWidth*dpr),Math.round(typeHeight*dpr))
+    function snap(value: real): real { return Math.round(value*dpr)/dpr }
     function layoutText() {
         if (turning) resizeDelay.restart()
-        else book.repaginate(pageLayout,singleLayout,textSize)
+        else book.repaginate(pageLayout,singleLayout,textSize,pageUnit*dpr)
     }
     onPageLayoutChanged: if (initialized) resizeDelay.restart()
+    onDprChanged: if (initialized) resizeDelay.restart()
     onTextSizeChanged: {
         if (!initialized) return
         settings.size = textSize
@@ -277,10 +286,8 @@ Window {
     component Spread: Rectangle {
         id: spread
         required property int start
-        // Match the shader's paper rectangle so the stationary text is
-        // sampled on the pixel grid instead of filtering the spread twice.
-        width: reader.bookWidth - 2 * Math.round(25 * reader.paperScale)
-        height: reader.bookHeight - 2 * Math.round(5.5 * reader.paperScale)
+        width: reader.spreadPixels.width / reader.dpr
+        height: reader.spreadPixels.height / reader.dpr
         color: "#f8f8f8"
         readonly property real scaleFactor: reader.paperScale
         Repeater {
@@ -310,9 +317,10 @@ Window {
                 ReaderLeaf {
                     document: book
                     number: leaf.page
-                    anchors.centerIn: parent
-                    width: book.fixedLayout ? parent.width*0.99 : reader.pageWidth*reader.pageUnit
-                    height: book.fixedLayout ? parent.height*0.89 : reader.pageHeight*reader.pageUnit
+                    x: reader.snap(leaf.x+(leaf.width-width)/2)-leaf.x
+                    y: reader.snap(book.fixedLayout ? (leaf.height-height)/2 : reader.textTop)
+                    width: book.fixedLayout ? parent.width*0.99 : reader.snap(reader.pageWidth*reader.pageUnit)
+                    height: book.fixedLayout ? parent.height*0.89 : reader.snap(reader.pageHeight*reader.pageUnit)
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -339,8 +347,13 @@ Window {
     }
     Spread { id: current; start: reader.first }
     Spread { id: next; start: reader.destination || reader.total + 1 }
-    ShaderEffectSource { id: present; sourceItem: current; hideSource: true; visible: false }
-    ShaderEffectSource { id: following; sourceItem: next; hideSource: true; visible: false }
+    component PageTexture: ShaderEffectSource {
+        textureSize: reader.spreadPixels
+        hideSource: true
+        visible: false
+    }
+    PageTexture { id: present; sourceItem: current }
+    PageTexture { id: following; sourceItem: next }
     ShaderEffect {
         id: sheet
         objectName: "bookSheet"
@@ -352,6 +365,10 @@ Window {
         property variant currentMap: present
         property variant nextMap: following
         property size canvas: Qt.size(reader.bookWidth,reader.bookHeight)
+        property rect spreadRect: Qt.rect(
+            reader.snap(x+reader.insetX)-x,
+            reader.snap(reader.coverRect.y+reader.insetY)-reader.coverRect.y,
+            current.width,current.height)
         property size inset: Qt.size(0, reader.turning ? Math.min(reader.coverRect.y, Math.ceil(reader.maxLift)+2) : 0)
         property color paperTint: palettes.current.paper
         property color inkTint: palettes.current.ink
