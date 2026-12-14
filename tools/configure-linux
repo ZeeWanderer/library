@@ -6,9 +6,13 @@ preset=$1
 dir=$2
 export CC="${CC:-clang}" CXX="${CXX:-clang++}"
 : "${VCPKG_ROOT:?Set VCPKG_ROOT to a bootstrapped vcpkg checkout}"
-if [[ $preset == linux ]]; then
-    : "${QT_ROOT_DIR:?Set QT_ROOT_DIR to the binary Qt desktop kit}"
+if [[ -z ${QT_ROOT_DIR:-} ]]; then
+    QT_ROOT_DIR=$(bash tools/qt-linux)
+elif [[ ! -f $QT_ROOT_DIR/lib/cmake/Qt6/Qt6Config.cmake ]]; then
+    echo "QT_ROOT_DIR must point to a Qt desktop kit. Unset it for automatic setup." >&2
+    exit 1
 fi
+export QT_ROOT_DIR
 mkdir -p "$dir"
 stamp="$dir/.configure-state"
 cache="$dir/CMakeCache.txt"
@@ -37,15 +41,11 @@ toolchain() {
 }
 
 packages() {
-    local kit path prefix
-    kit=${QT_ROOT_DIR:-}
-    if [[ -z $kit && -f $cache ]]; then
-        kit=$(sed -n 's|^Qt6_DIR:[^=]*=\(.*\)/lib/cmake/Qt6$|\1|p' "$cache")
-    fi
+    local kit=$QT_ROOT_DIR path prefix
     printf '%s\n' "$preset" "$kit" "$VCPKG_ROOT" "${CMAKE_PREFIX_PATH-}" "${PKG_CONFIG_PATH-}" \
         "${VCPKG_DEFAULT_TRIPLET-}" "${VCPKG_OVERLAY_PORTS-}" "${VCPKG_OVERLAY_TRIPLETS-}" \
         "${PKG_CONFIG_LIBDIR-}" "${Qt6_DIR-}" "${Qt6_ROOT-}"
-    for path in CMake*Presets.json vcpkg*.json tools/configure-linux; do
+    for path in CMake*Presets.json vcpkg*.json linux/qt.lock tools/{configure,qt}-linux; do
         sha256sum "$path"
     done
     # A GUI launcher may need a build-time path to the optional renderer.
@@ -59,7 +59,7 @@ packages() {
         paths+=("$prefix"/{lib,lib64,include,share/cmake})
     done
     for path in "$VCPKG_ROOT/vcpkg" "$VCPKG_ROOT/scripts/buildsystems" \
-        "$dir"/vcpkg_installed/*/{share,lib,debug/lib,include} "${kit:+$kit/plugins}" "${kit:+$kit/qml}" \
+        "$dir"/vcpkg_installed/*/{share,lib,debug/lib,include} "$kit"/{bin,libexec,plugins,qml} \
         "${paths[@]}" /usr/{,local/}lib{,64}/{cmake,pkgconfig} /usr/lib/*-linux-gnu/{cmake,pkgconfig} \
         /usr/{,local/}share/{cmake,pkgconfig} /usr/lib/os-release /usr/lib/sysimage/rpm/rpmdb.sqlite \
         /var/lib/rpm/rpmdb.sqlite /var/lib/dpkg/status /var/lib/pacman/local; do

@@ -12,9 +12,11 @@ export PREFIX="$PWD/install" PRESET=linux
 export XDG_DATA_HOME="$PWD/data"
 export CMAKE_PREFIX_PATH="$PWD/local" PKG_CONFIG_PATH="$PWD/pc"
 export CXX="$PWD/compiler"
-mkdir -p tools kit/lib local/lib/cmake pc vcpkg/scripts/buildsystems
+mkdir -p tools linux kit/lib/cmake/Qt6 local/lib/cmake pc vcpkg/scripts/buildsystems
+touch kit/lib/cmake/Qt6/Qt6Config.cmake
 cp "$source_dir/Makefile" .
-cp "$source_dir"/tools/{configure,publish}-linux tools/
+cp "$source_dir"/tools/{configure,publish,qt}-linux tools/
+cp "$source_dir/linux/qt.lock" linux/
 printf '#!/bin/bash\nexec c++ "$@"\n' >compiler
 chmod +x compiler
 echo '{}' >vcpkg.json
@@ -24,7 +26,9 @@ cat >CMakePresets.json <<'JSON'
   "version": 5,
   "configurePresets": [{
     "name":"linux","generator":"Ninja Multi-Config","binaryDir":"${sourceDir}/build/linux",
-    "cacheVariables":{"CMAKE_CONFIGURATION_TYPES":"Release;Debug","CMAKE_CROSS_CONFIGS":"all"}
+    "environment":{"QT_ROOT_DIR":"${sourceDir}/stale-preset-kit"},
+    "cacheVariables":{"CMAKE_CONFIGURATION_TYPES":"Release;Debug","CMAKE_CROSS_CONFIGS":"all",
+                      "CMAKE_PREFIX_PATH":"$penv{QT_ROOT_DIR}"}
   }],
   "buildPresets": [{"name":"linux","configurePreset":"linux"}]
 }
@@ -33,6 +37,7 @@ cat >CMakeLists.txt <<'CMAKE'
 cmake_minimum_required(VERSION 3.24)
 project(Fixture NONE)
 file(APPEND "${CMAKE_SOURCE_DIR}/count" "configured\n")
+file(WRITE "${CMAKE_SOURCE_DIR}/selected" "${CMAKE_PREFIX_PATH}")
 set(output "${CMAKE_BINARY_DIR}/bin/library$<$<CONFIG:Debug>:d>")
 add_custom_command(OUTPUT "${output}" COMMAND "${CMAKE_COMMAND}" -E copy
     "${CMAKE_SOURCE_DIR}/sample" "${output}" DEPENDS sample)
@@ -122,9 +127,73 @@ printf '#!/bin/sh\nexit 0\n' >reader-bin/mutool
 chmod +x reader-bin/mutool
 PATH="$PWD/reader-bin:$PATH" check 13 build renderer-path
 check 14 build renderer-removed
+test "$(cat selected)" = "$PWD/kit"
+test ! -e .deps
+mkdir -p kit/libexec
+echo 'changed' >kit/libexec/moc
+check 15 build qt-host-tool
+
+# Run the real download and extraction path offline with tiny kit archives.
+unset QT_ROOT_DIR
+mkdir -p mock sdk/{bin,libexec,lib/cmake/{Qt6,Qt6GuiPrivate},qml/QtQuick/Controls/Basic} \
+    sdk/plugins/{platforms,sqldrivers,imageformats} icu
+touch sdk/bin/qsb sdk/libexec/{moc,rcc,qmlcachegen}
+chmod +x sdk/bin/qsb sdk/libexec/{moc,rcc,qmlcachegen}
+touch sdk/lib/cmake/{Qt6/Qt6Config,Qt6GuiPrivate/Qt6GuiPrivateConfig}.cmake \
+    sdk/qml/QtQuick/Controls/Basic/qmldir icu/libicu{uc,i18n,data}.so.73 \
+    sdk/plugins/{platforms/libqwayland,sqldrivers/libqsqlite,imageformats/libqsvg}.so
+(cd icu && cmake -E tar cf ../icu-linux-test.7z .)
+cat >mock/curl <<'SH'
+#!/bin/bash
+set -eu
+while [[ $1 != --output ]]; do shift; done
+echo "$3" >>downloads
+cp "${3##*/}" "$2"
+SH
+chmod +x mock/curl
+export PATH="$PWD/mock:$PATH"
+pin() {
+    touch sdk/lib/libQt6{Core,Quick,Svg,ShaderTools}.so."$1"
+    (cd sdk && cmake -E tar cf ../desktop.7z .)
+    { echo "$1"; sha256sum desktop.7z icu-linux-test.7z; } >linux/qt.lock
+}
+pin 6.1.0
+check 16 install fetch
+first=$(cat selected)
+test "$first" = "$PWD/.deps/qt/6.1.0"
+test -f "$first/lib/libicuuc.so.73"
+grep -Fx 'Prefix=..' "$first/libexec/qt.conf"
+check 16 build warm
+test "$(wc -l <downloads)" = 2
+pin 6.1.1
+cp desktop.7z valid
+echo corrupt >desktop.7z
+if make configure >failure.log 2>&1; then exit 1; fi
+grep -q 'SHA-256 mismatch' failure.log
+test ! -e .deps/qt/6.1.1
+test -x "$first/bin/qsb"
+mv valid desktop.7z
+check 17 build pin-update
+second=$(cat selected)
+test "$second" = "$PWD/.deps/qt/6.1.1"
+test "$(wc -l <downloads)" = 4
+rm "$second/bin/qsb"
+check 18 install repair-from-cache
+test -x "$second/bin/qsb"
+test "$(wc -l <downloads)" = 4
+# A republished module can change the pin without changing the Qt version.
+echo new >sdk/bin/qsb
+pin 6.1.1
+check 19 build revised-package
+test "$(cat selected)" != "$second"
+cmp sdk/bin/qsb "$(cat selected)/bin/qsb"
+test ! -s "$second/bin/qsb"
+test "$(wc -l <downloads)" = 5
 test ! -e research
 # The published programs must survive disposal of the entire build tree.
 mv build old-build
 cmp sample bin/library
 cmp sample bin/libraryd
 cmp sample bin/library-reader
+check 20 build offline
+test "$(wc -l <downloads)" = 5

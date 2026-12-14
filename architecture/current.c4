@@ -3,8 +3,8 @@ model {
     #observed
     description 'Implemented desktop application. See the managed proposal for the intended catalog, reader, migration, curation and backup design.'
     build = component 'Make, CMake and Ninja' {
-      metadata { source 'Makefile' configure 'tools/configure-linux' publish 'tools/publish-linux' presets 'CMakePresets.json' }
-      description 'Make defaults to Clang and clang-scan-deps. Use build/<preset> for Ninja Multi-Config, with shared Qt generators and both library and libraryd under its bin directory. Make publishes regular executables to the checkout bin directory. The external Qt kit or ignored .deps SDK stays independent of the build tree. Only the two C++20 modules and their importers need dependency scans. Check compiler and package inputs before incremental builds. Use the Qt 6.12.1 binary kit with Wayland Vulkan frame cleanup, Qt Shader Tools for both shaders and the vcpkg manifest.'
+      metadata { source 'Makefile' configure 'tools/configure-linux' qt 'tools/qt-linux' pin 'linux/qt.lock' publish 'tools/publish-linux' presets 'CMakePresets.json' }
+      description 'Make defaults to Clang and clang-scan-deps. On Linux x86-64 it verifies pinned Qt archives against linux/qt.lock and prepares the kit under .deps/qt. QT_ROOT_DIR selects an external kit. CMake requires the same exact version. Compiler, SDK, host tools and package inputs determine when to regenerate. Ninja Multi-Config shares Qt generators and Shader Tools across Release and Debug. Only the C++20 modules and importers need dependency scans. Make publishes regular executables from build/<preset>/bin to the checkout bin directory.'
     }
     launcher = component 'KDE development launcher' {
       metadata { source 'linux/library.desktop.in' reader 'linux/library-reader.desktop.in' }

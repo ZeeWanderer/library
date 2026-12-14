@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Print only the selected SDK prefix on stdout. No network or archive access
+# on a warm build, even if the build tree has been discarded.
+set -euo pipefail
+lock=linux/qt.lock
+repository=https://download.qt.io/online/qtsdkrepository/linux_x64/desktop
+root=$PWD/.deps/qt
+cache=$PWD/build/qt/downloads
+
+fail() { echo "Qt: $*" >&2; exit 1; }
+[[ $(uname -m) == x86_64 ]] || fail "Set QT_ROOT_DIR to a native desktop kit on this architecture"
+
+complete() (
+    cd "$1" || return 1
+    local file
+    for file in {bin,libexec}/qt.conf \
+        lib/cmake/{Qt6/Qt6Config,Qt6GuiPrivate/Qt6GuiPrivateConfig}.cmake \
+        lib/libQt6{Core,Quick,Svg,ShaderTools}.so."$version" lib/libicu{uc,i18n,data}.so.* \
+        qml/QtQuick/Controls/Basic/qmldir plugins/{platforms/libqwayland,sqldrivers/libqsqlite,imageformats/libqsvg}.so; do
+        [[ -f $file ]] || return 1
+    done
+    [[ -x bin/qsb && -x libexec/moc && -x libexec/rcc && -x libexec/qmlcachegen ]]
+)
+
+mkdir -p "$root"
+exec 9>"$root/.provision.lock"
+flock 9
+read -r version < "$lock"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid version in $lock"
+kit=$root/$version
+# Preserve manually installed kits and other revisions of the same release.
+if [[ -e $kit ]] && ! cmp -s "$lock" "$kit/.library-qt"; then
+    pin=$(sha256sum "$lock")
+    kit=$root/$version-${pin:0:16}
+fi
+if [[ -e $kit ]]; then
+    cmp -s "$lock" "$kit/.library-qt" || fail "Unmanaged directory at $kit"
+    if complete "$kit"; then echo "$kit"; exit 0; fi
+fi
+
+work=$(mktemp -d "$root/.prepare.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/sdk/lib" "$cache"
+cp "$lock" "$work/sdk/.library-qt"
+echo "Preparing Qt $version for Linux x86-64" >&2
+while read -r hash path; do
+    [[ $hash =~ ^[0-9a-f]{64}$ && $path == *.7z ]] || fail "Invalid archive in $lock"
+    archive=$cache/$hash.7z
+    if ! echo "$hash  $archive" | sha256sum --check --status 2>/dev/null; then
+        echo "Fetching ${path##*/}" >&2
+        curl --fail --location --proto '=https' --retry 2 --connect-timeout 20 --speed-limit 128 --speed-time 60 \
+            --silent --show-error --output "$work/download" "$repository/$path"
+        echo "$hash  $work/download" | sha256sum --check --status || fail "SHA-256 mismatch for $path"
+        mv -fT "$work/download" "$archive"
+    fi
+    # Qt's ICU package contains loose shared libraries. The other packages
+    # already have paths relative to the kit root.
+    dest=$work/sdk
+    if [[ ${path##*/} == *icu-linux-* ]]; then dest=$dest/lib; fi
+    (cd "$dest" && cmake -E tar xf "$archive")
+done < <(tail -n +2 "$work/sdk/.library-qt")
+for dir in bin libexec; do
+    printf '[Paths]\nPrefix=..\n' > "$work/sdk/$dir/qt.conf"
+done
+complete "$work/sdk" || fail "Incomplete Qt $version desktop kit"
+cmp -s "$lock" "$work/sdk/.library-qt" || fail "Pin changed during installation. Run make again."
+if [[ -e $kit ]]; then mv -T "$kit" "$work/incomplete"; fi
+if ! mv -T "$work/sdk" "$kit"; then
+    if [[ -d $work/incomplete ]]; then mv -T "$work/incomplete" "$kit"; fi
+    fail "Could not publish $kit"
+fi
+echo "$kit"

@@ -18,7 +18,7 @@
         "CMAKE_CONFIGURATION_TYPES": "Release;Debug",
         "CMAKE_DEFAULT_BUILD_TYPE": "Release",
         "CMAKE_CROSS_CONFIGS": "all",
-        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
+        "CMAKE_PREFIX_PATH": "$penv{QT_ROOT_DIR}",
         "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=${sourceDir}/build/${presetName}/vcpkg/buildtrees;--x-packages-root=${sourceDir}/build/${presetName}/vcpkg/packages"
       }
     }

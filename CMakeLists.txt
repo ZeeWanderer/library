@@ -9,7 +9,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # This binary kit includes the Wayland/Vulkan frame cleanup fix (QTBUG-150279).
-find_package(Qt6 6.12.1 EXACT CONFIG REQUIRED COMPONENTS Quick QuickControls2 Sql Concurrent ShaderTools DBus)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS linux/qt.lock)
+file(STRINGS linux/qt.lock qt_version LIMIT_COUNT 1)
+find_package(Qt6 ${qt_version} EXACT CONFIG REQUIRED COMPONENTS Quick QuickControls2 Sql Concurrent ShaderTools DBus)
 find_package(libzip CONFIG REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 include(GNUInstallDirs)

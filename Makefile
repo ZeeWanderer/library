@@ -61,6 +61,7 @@ help:
 	@printf '%s\n' 'make [build|release|debug|test|run|desktop|install]' \
 	  'build publishes library, library-reader and libraryd in bin/. release and debug select a configuration.' \
 	  'run starts Library. desktop registers both launchers. install deploys Release with a private Qt runtime.' \
-	  'Use CMake 3.28+, Ninja 1.11+, Clang with clang-scan-deps, and Qt 6.12.1.' \
-	  'Use QT_ROOT_DIR and VCPKG_ROOT or the local CMake preset. Override CC and CXX together.' \
+	  'Use CMake 3.28+, Ninja 1.11+, Clang with clang-scan-deps and a bootstrapped VCPKG_ROOT.' \
+	  'Linux x86-64 fetches the Qt kit pinned in linux/qt.lock using curl. Set QT_ROOT_DIR to supply your own.' \
+	  'Override CC and CXX together.' \
 	  'Options: PRESET=$(PRESET) JOBS=$(JOBS) PREFIX=$(PREFIX) DESTDIR= FORCE_CONFIGURE=1'
