@@ -1,0 +1,26 @@
+<p align="center">
+  <img src="resources/icons/library.svg" width="112" height="112" alt="">
+</p>
+<h1 align="center">Library</h1>
+<p align="center">A wooden bookshelf and ebook reader for KDE Plasma on Wayland.</p>
+
+Group books into collections, drag them into reading order, and replace covers without changing the files.
+
+![The Golden Age collection on three wooden shelves](docs/images/golden-age.png)
+
+Read EPUB, FB2, and MOBI books from the shelf or open files directly. Turn pages by dragging a corner or pressing the arrow keys.
+
+![A page turning in Dune with the reader's white theme](docs/images/page-turn.png)
+
+## Build on Linux
+
+You’ll need GNU Make, CMake 3.28+, Ninja 1.11+, Clang with matching `clang-scan-deps`, OpenGL and Vulkan development files, and MuPDF’s `mutool` for the reader.
+
+Bootstrap [vcpkg](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-bash) for libzip and zlib. On x86-64, `make` uses `curl` to fetch the [pinned Qt kit](linux/qt.lock) into `.deps/qt/` on first use or when the pin changes. Set `QT_ROOT_DIR` to use your own matching desktop kit with Shader Tools.
+
+```sh
+export VCPKG_ROOT=/path/to/vcpkg
+make run
+```
+
+`make` builds release and debug binaries in `bin/`. `make desktop` registers this checkout with KDE. `make install` installs the release and its Qt runtime under `~/.local`.
