@@ -5,7 +5,9 @@
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusReply>
+#include <QFutureWatcher>
 #include <QGuiApplication>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QWindow>
 #ifdef Q_OS_LINUX
 #include <QtGui/qpa/qplatformwindow_p.h>
@@ -14,18 +16,16 @@
 namespace {
 const QString endpoint = "/org/library/Window";
 
-QString nameFor(const QString &book)
+QString nameFor(const QString &canonicalPath)
 {
     // Session buses can span several graphical logins. Avoid exposing book
     // titles or filesystem paths in the bus name.
     QByteArray key = qgetenv("WAYLAND_DISPLAY");
-    if (!book.isEmpty()) {
-        const QFileInfo info(book);
-        const auto real = info.canonicalFilePath();
+    if (!canonicalPath.isEmpty()) {
         key += '\0';
-        key += (real.isEmpty() ? info.absoluteFilePath() : real).toUtf8();
+        key += canonicalPath.toUtf8();
     }
-    const auto prefix = book.isEmpty() ? "org.library.Shelf.s" : "org.library.Reader.b";
+    const auto prefix = canonicalPath.isEmpty() ? "org.library.Shelf.s" : "org.library.Reader.b";
     return prefix + QString::fromLatin1(QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex());
 }
 
@@ -38,52 +38,82 @@ QDBusMessage request(const QString &name, const QString &token, const QString &d
 }
 }
 
+// Keep the registration alive through ownership arbitration, even if the
+// picker window closes before the worker gets its reply.
+struct DesktopInstance::Registration {
+    QString service;
+    ~Registration()
+    {
+        if (!service.isEmpty()) QDBusConnection::sessionBus().unregisterService(service);
+    }
+
+    Start claim(const QString &book, const QString &directory, const QString &token)
+    {
+        auto bus = QDBusConnection::sessionBus();
+        if (!bus.isConnected()) {
+            qWarning("No desktop session bus. Window reuse is unavailable.");
+            return Start::Primary;
+        }
+        const QFileInfo info(book);
+        const auto canonical = book.isEmpty() ? QString{} : info.canonicalFilePath();
+        const auto name = nameFor(!book.isEmpty() && canonical.isEmpty() ? info.absoluteFilePath() : canonical);
+        // Do not check for an owner first. The bus awards the name atomically
+        // and releases it on process exit, including crashes.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto ownership = bus.interface()->registerService(name,QDBusConnectionInterface::DontQueueService);
+            if (!ownership.isValid()) break;
+            if (ownership.value() == QDBusConnectionInterface::ServiceRegistered) {
+                service = name;
+                return Start::Primary;
+            }
+            const auto reply = bus.call(request(name,token,directory),
+                                        QDBus::Block,3000);
+            if (reply.type() == QDBusMessage::ReplyMessage) {
+                return Start::Forwarded;
+            }
+            // A previous owner might have exited between registration and delivery.
+            if (QDBusError(reply).type() != QDBusError::ServiceUnknown &&
+                QDBusError(reply).type() != QDBusError::NoReply) break;
+        }
+        qWarning("Could not contact the existing Library window.");
+        return Start::Failed;
+    }
+};
+
+bool DesktopInstance::publish()
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (registration) return false;
+    if (bus.isConnected() && !bus.registerObject(endpoint,this,QDBusConnection::ExportScriptableSlots))
+        return false;
+    registration = std::make_shared<Registration>();
+    return true;
+}
+
 DesktopInstance::~DesktopInstance()
 {
-    if (!service.isEmpty()) {
-        auto bus = QDBusConnection::sessionBus();
-        bus.unregisterService(service);
-        bus.unregisterObject(endpoint);
-    }
+    if (registration) QDBusConnection::sessionBus().unregisterObject(endpoint);
 }
 
 DesktopInstance::Start DesktopInstance::start(const QString &book, const QString &directory)
 {
-    auto bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) {
-        qWarning("No desktop session bus. Window reuse is unavailable.");
-        return Start::Primary;
-    }
-    if (!bus.registerObject(endpoint,this,QDBusConnection::ExportScriptableSlots))
-        return Start::Failed;
-    const auto name = nameFor(book);
-    // Do not check for an owner first. The bus awards the name atomically
-    // and releases it on process exit, including crashes.
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        const auto ownership = bus.interface()->registerService(name,QDBusConnectionInterface::DontQueueService);
-        if (!ownership.isValid()) break;
-        if (ownership.value() == QDBusConnectionInterface::ServiceRegistered) {
-            service = name;
-            return Start::Primary;
-        }
-        const auto reply = bus.call(request(name,qEnvironmentVariable("XDG_ACTIVATION_TOKEN"),directory),
-                                    QDBus::Block,3000);
-        if (reply.type() == QDBusMessage::ReplyMessage) {
-            bus.unregisterObject(endpoint);
-            return Start::Forwarded;
-        }
-        // A previous owner might have exited between registration and delivery.
-        if (QDBusError(reply).type() != QDBusError::ServiceUnknown &&
-            QDBusError(reply).type() != QDBusError::NoReply) break;
-    }
-    bus.unregisterObject(endpoint);
-    qWarning("Could not contact the existing Library window.");
-    return Start::Failed;
+    if (!publish()) return Start::Failed;
+    return registration->claim(book,directory,qEnvironmentVariable("XDG_ACTIVATION_TOKEN"));
 }
 
-bool DesktopInstance::claimSelection(const QString &file)
+void DesktopInstance::claimSelection(const QString &file)
 {
-    return start(file) == Start::Primary;
+    if (file.isEmpty() || !publish()) return emit selectionResolved({});
+    // The standalone picker already has a visible window. Both resolving
+    // the selected path and waiting for another reader belong off its loop.
+    auto *reply = new QFutureWatcher<Start>(this);
+    connect(reply,&QFutureWatcher<Start>::finished,this,[this,reply,file] {
+        reply->deleteLater();
+        emit selectionResolved(reply->result() == Start::Primary ? file : QString{});
+    });
+    reply->setFuture(QtConcurrent::run([lease=registration,file,token=qEnvironmentVariable("XDG_ACTIVATION_TOKEN")] {
+        return lease->claim(file,{},token);
+    }));
 }
 
 void DesktopInstance::attach(QWindow *target, Shelf *model)

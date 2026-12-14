@@ -5,6 +5,7 @@
 #include <QUrl>
 #include <QVariantMap>
 #include <functional>
+#include <stop_token>
 
 // Editor-only transient state. An abandoned request cannot replace the
 // next editor's selection. Network and decoding work live off the GUI thread.
@@ -13,6 +14,7 @@ class BookLookup final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
+    ~BookLookup() override { request.request_stop(); }
     bool busy() const { return running; }
     QString error() const { return message; }
     CoverImage selected() const { return draft; }
@@ -32,9 +34,9 @@ private:
         CoverImage image;
         QString error;
     };
-    void run(std::function<Reply()> job, bool local = false);
+    void run(std::function<Reply(std::stop_token)> job, bool local = false);
     CoverImage candidate, draft;
-    quint64 serial = 0;
+    std::stop_source request;
     bool running = false;
     QString message;
 };

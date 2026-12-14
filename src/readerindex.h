@@ -4,7 +4,7 @@
 #include <QVariantList>
 #include <QStringList>
 #include <atomic>
-#include <functional>
+#include <stop_token>
 
 struct PageLayout {
     QSize size{500,694};
@@ -24,14 +24,6 @@ struct ReadingIndex {
     int pageAt(const QString &location) const;
     int pageFor(int offset) const;
     QStringView sectionText(int section) const;
-    QVariantList search(const QString &query) const;
-    // Resolve the spread against the new index before closing its renderer.
-    using SelectSpread = std::function<int(const ReadingIndex &)>;
-    using ShowSpread = std::function<void(QByteArrayView,int,bool)>;
-    static ReadingIndex build(const QString &tool, const QString &path, PageLayout layout,
-                              const QStringList &spine, const std::atomic_bool &stop,
-                              const QString &location, QSize raster, const SelectSpread &select, const ShowSpread &show);
+    QVariantList search(const QString &query, std::stop_token stop = {}) const;
+    static ReadingIndex parse(const QByteArray &data, const std::atomic_bool &stop, int *chapterBase = nullptr);
 };
-
-bool runMuPDF(const QString &tool, const QStringList &args, const std::atomic_bool &stop,
-              QByteArray &output, QByteArray &diagnostics);

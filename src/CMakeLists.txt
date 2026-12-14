@@ -17,7 +17,8 @@ add_library(library_shelf OBJECT shelf.cpp shelf.h desktopinstance.cpp desktopin
 qt_add_qml_module(library_reader STATIC
     URI Library.Reader
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Library/Reader"
-    SOURCES reader.cpp reader.h readerindex.cpp readerindex.h readersurface.cpp readersurface.h)
+    SOURCES reader.cpp reader.h readerindex.cpp readerindex.h
+            readerrenderer.cpp readerrenderer.h readersurface.cpp readersurface.h)
 set_source_files_properties(reader.cpp readerindex.cpp PROPERTIES CXX_SCAN_FOR_MODULES ON)
 target_link_libraries(library_reader PRIVATE library_core Qt6::Quick Qt6::Concurrent)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

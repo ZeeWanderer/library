@@ -9,6 +9,8 @@
 #include <atomic>
 #include <memory>
 
+class ReaderRenderer;
+
 // Each window owns a small decoded neighborhood. A drag only samples
 // resident textures, never an archive, a worker or a newly laid-out chapter.
 class ReaderDocument : public QObject {
@@ -65,6 +67,7 @@ signals:
 private:
     void prepare();
     void write(std::function<void()> task);
+    ReaderRenderer *worker = nullptr;
     PageLayout wanted, layout;
     QSize openingSingle;
     ReadingIndex index;
@@ -85,7 +88,7 @@ private:
     int pending = 0;
     QString path, fileId, root, libraryId, failure;
     QString localState, bookTitle, bookAuthor;
-    quint64 searchSerial = 0;
+    std::stop_source searchStop;
     bool announced = false;
     QHash<int,QImage> pages;
     int current = 1, total = 0;

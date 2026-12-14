@@ -5,13 +5,13 @@
 #include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
-#include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
+#include <condition_variable>
+#include <mutex>
 #include <stdexcept>
 
 namespace {
@@ -32,18 +32,25 @@ bool allowed(const QUrl &url, bool image)
 
 // No credentials, cookies, disk cache or arbitrary caller-specified URLs.
 // Share a short-lived, size-bounded cache and pace requests across windows.
-QByteArray fetch(QUrl url, bool image = false)
+QByteArray fetch(QUrl url, std::stop_token stop, bool image = false)
 {
     struct Cached { QByteArray body; QElapsedTimer age; };
     static QCache<QUrl,Cached> cache(32 * 1024 * 1024);
-    static QMutex mutex;
+    static std::mutex mutex;
+    static std::condition_variable_any pacing;
     static QElapsedTimer last;
     const auto key = url;
-    QMutexLocker lock(&mutex);
-    if (auto *entry = cache.object(key); entry && entry->age.elapsed() < 600000)
-        return entry->body;
-    const auto delay = last.isValid() ? 1050 - last.elapsed() : 0;
-    if (delay > 0) QThread::msleep(delay);
+    std::unique_lock lock(mutex);
+    for (;;) {
+        if (stop.stop_requested()) fail("Lookup cancelled.");
+        if (auto *entry = cache.object(key); entry && entry->age.elapsed() < 600000)
+            return entry->body;
+        const auto delay = last.isValid() ? 1050 - last.elapsed() : 0;
+        if (delay <= 0) break;
+        // Release the cache lock while pacing. An abandoned selection
+        // must not spend a provider request or delay a cache hit.
+        pacing.wait_for(lock,stop,std::chrono::milliseconds(delay),[] { return false; });
+    }
     last.start();
     lock.unlock();
 
@@ -52,6 +59,7 @@ QByteArray fetch(QUrl url, bool image = false)
     QElapsedTimer elapsed;
     elapsed.start();
     for (int redirects = 0; redirects <= 4; ++redirects) {
+        if (stop.stop_requested()) fail("Lookup cancelled.");
         if (!allowed(url,image)) fail("Unexpected provider redirect.");
         QNetworkRequest request(url);
         request.setRawHeader("User-Agent","Library/0.1 (personal desktop catalog)");
@@ -59,6 +67,11 @@ QByteArray fetch(QUrl url, bool image = false)
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
         request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual);
         auto *reply = manager.get(request);
+        const std::stop_callback cancel(stop,[reply] {
+            QMetaObject::invokeMethod(reply,[reply] {
+                if (reply->isRunning()) reply->abort();
+            },Qt::QueuedConnection);
+        });
         reply->setReadBufferSize(128 * 1024);
         QEventLoop loop;
         QByteArray body;
@@ -69,6 +82,7 @@ QByteArray fetch(QUrl url, bool image = false)
         QObject::connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
         QTimer::singleShot(std::max(1,12000 - int(elapsed.elapsed())),&loop,&QEventLoop::quit);
         if (!reply->isFinished()) loop.exec();
+        if (stop.stop_requested()) fail("Lookup cancelled.");
         if (body.size() > max) fail("Provider response is too large.");
         if (!reply->isFinished()) {
             reply->abort();
@@ -84,7 +98,7 @@ QByteArray fetch(QUrl url, bool image = false)
         }
         body += reply->readAll();
         if (status != 200 || body.isEmpty() || body.size() > max) fail("Invalid provider response.");
-        lock.relock();
+        lock.lock();
         auto *entry = new Cached{body,{}};
         entry->age.start();
         cache.insert(key,entry,body.size());
@@ -165,7 +179,7 @@ QJsonObject BookSources::parse(const QString &provider, const Object &document, 
                 ? QJsonValue(offset + pageSize) : QJsonValue(QJsonValue::Null)}};
 }
 
-QJsonObject BookSources::search(const QString &provider, const QString &query, int offset)
+QJsonObject BookSources::search(const QString &provider, const QString &query, int offset, std::stop_token stop)
 {
     const QString term = query.simplified();
     if (term.isEmpty() || term.size() > 256 || offset < 0 || offset > 9990)
@@ -191,13 +205,13 @@ QJsonObject BookSources::search(const QString &provider, const QString &query, i
     params.addQueryItem(provider == "crossref" ? "rows" : "limit",QString::number(pageSize));
     params.addQueryItem("offset",QString::number(offset));
     url.setQuery(params);
-    return parse(provider,QJsonDocument::fromJson(fetch(url)).object(),offset);
+    return parse(provider,QJsonDocument::fromJson(fetch(url,stop)).object(),offset);
 }
 
-CoverImage BookSources::cover(int id)
+CoverImage BookSources::cover(int id, std::stop_token stop)
 {
     if (id <= 0) fail("Choose a positive Open Library cover ID.");
     const auto key = QString::number(id);
-    return CoverImage::decode(fetch(QUrl("https://covers.openlibrary.org/b/id/" + key + "-L.jpg?default=false"),true),
+    return CoverImage::decode(fetch(QUrl("https://covers.openlibrary.org/b/id/" + key + "-L.jpg?default=false"),stop,true),
                               "openlibrary:" + key);
 }

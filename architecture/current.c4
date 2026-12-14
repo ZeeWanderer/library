@@ -19,7 +19,7 @@ model {
     }
     instances = component 'Window activation on the KDE session bus' {
       metadata { source 'src/desktopinstance.cpp' tests 'tests/shelf/concurrent.cpp' }
-      description 'Atomically claim one shelf per Wayland display and one reader per canonical file path before loading QML. Route repeat requests to the owner with an optional one-use xdg activation token. Process exit releases the name. MCP runs independently.'
+      description 'Atomically claim one shelf per Wayland display and one reader per canonical file path at startup. If the standalone picker has already opened, resolve the canonical path and negotiate ownership on a worker. Route repeat requests to the owner with an optional one-use xdg activation token. Process exit releases the name. MCP runs independently.'
     }
     server = component 'Local stdio MCP' {
       metadata { source 'src/mcp.cppm' tests 'tests/mcp' }
@@ -31,7 +31,7 @@ model {
     }
     lookup = component 'Book search and cover review' {
       metadata { source 'src/booksources.cpp' artwork 'src/coverimage.cpp' editor 'src/booklookup.cpp' panel 'src/BookSearch.qml' }
-      description 'Query Open Library for works, editions and jacket IDs or Crossref for publication data. Limit network and image sizes. Keep a reviewed image in memory until saved. The desktop ignores late responses after dismissal.'
+      description 'Query Open Library for works, editions and jacket IDs or Crossref for publication data. Limit network and image sizes. Keep a reviewed image in memory until saved. Pace uncached requests without holding the response cache lock. Dismissal or a new selection cancels queued work and aborts an active reply on its network thread.'
     }
     guidance = component 'Library guidance' {
       metadata { source 'src/librarian.cpp' defaults 'resources/librarian/defaults.json' }
@@ -112,10 +112,11 @@ model {
     }
     pagination = component 'Page cache and reading position' {
       metadata { source 'src/reader.cpp' index 'src/readerindex.cpp' tests 'tests/shelf' }
-      description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Cancel superseded layouts. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Keep the original file untouched.'
+      description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Keep the original file untouched.'
     }
-    renderer = component 'MuPDF command line renderer' {
-      description 'The host supplies mutool. With stdbuf, one worker streams the visible RGBA pair, outline and text through one mutool run process. Resolve only the section boundaries needed to find a saved text offset before counting all pages. Use identical layout parameters for draw batches on a cache miss and for the fallback without streaming.'
+    renderer = component 'MuPDF document worker' {
+      metadata { source 'src/readerrenderer.cpp' tests 'tests/shelf/concurrent.cpp' }
+      description 'The host supplies mutool. One Qt thread per open document owns the process and its pipes. With stdbuf, keep the laid-out document open for later spreads, release temporary native buffers between batches and send previews and final results to the Qt event loop. Resolve only the section boundaries needed to find a saved text offset before counting all pages. Use the draw path when streaming is unavailable.'
     }
     readers = component 'KDE application chooser' {
       description 'Resolve the library identity and file and open a descriptor on a worker. Subscribe to the predicted request path before sending OpenFile asynchronously with ask enabled. Handle older portals returning a different path. Only success clears New.'
@@ -134,7 +135,7 @@ model {
     pagination -> core 'Save progress and marks in short identity-checked transactions without changing shelf generation or work revisions'
     pagination -> calibre.annotations 'Compare the matching viewer record on EPUB open'
     pagination -> epub 'Read layout, direction and the text around a Calibre point locator'
-    pagination -> renderer 'Batch raster requests and locate unique text anchors'
+    pagination -> renderer 'Queue the visible spread, then bounded lookahead'
     renderer -> files 'Read the book in place'
     renderer -> loose 'Read a standalone file at its existing location'
     shelf -> readers 'Open in… for any edition and default for PDF, CBZ and unsupported formats'

@@ -591,6 +591,9 @@ private slots:
         QCOMPARE(matches.size(),1);
         QCOMPARE(matches.first().toMap()["page"].toInt(),1);
         QCOMPARE(split.pageAt(matches.first().toMap()["location"].toString()),1);
+        std::stop_source stop;
+        stop.request_stop();
+        QVERIFY(split.search("lantern",stop.get_token()).isEmpty());
         split.spinePages << 2;
         QVERIFY(split.search("lantern 2-27").isEmpty());
         const auto saved = index.location(6,1);

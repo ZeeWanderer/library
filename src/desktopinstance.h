@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QPointer>
 #include <functional>
+#include <memory>
 
 class QWindow;
 class Shelf;
@@ -17,15 +18,20 @@ public:
     ~DesktopInstance() override;
     Start start(const QString &book, const QString &directory = {});
     void attach(QWindow *window, Shelf *shelf = nullptr);
-    Q_INVOKABLE bool claimSelection(const QString &file);
+    Q_INVOKABLE void claimSelection(const QString &file);
     static void activateBook(const QString &path, const QString &token);
     static void withToken(QObject *context, std::function<void(QString)> ready);
 
+signals:
+    void selectionResolved(QString file);
 public slots:
     Q_SCRIPTABLE void Activate(const QString &token, const QString &directory);
 private:
     void openRequested();
     QPointer<QWindow> window;
     Shelf *shelf = nullptr;
-    QString service, pendingDirectory;
+    bool publish();
+    struct Registration;
+    std::shared_ptr<Registration> registration;
+    QString pendingDirectory;
 };

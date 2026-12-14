@@ -5,7 +5,7 @@
 
 void BookLookup::cancel()
 {
-    ++serial;
+    request.request_stop();
     running = false;
     message.clear();
     candidate = {};
@@ -18,21 +18,24 @@ void BookLookup::clear()
     draft = {};
 }
 
-void BookLookup::run(std::function<Reply()> job, bool local)
+void BookLookup::run(std::function<Reply(std::stop_token)> job, bool local)
 {
+    request.request_stop();
+    request = std::stop_source{};
+    const auto token = request.get_token();
     message.clear();
     running = true;
     candidate = {};
     emit changed();
     auto *watcher = new QFutureWatcher<Reply>(this);
-    connect(watcher,&QFutureWatcher<Reply>::finished,this,[this,watcher,ticket = ++serial,local] {
+    connect(watcher,&QFutureWatcher<Reply>::finished,this,[this,watcher,token,local] {
         watcher->deleteLater();
-        if (ticket != serial) return;
+        if (token.stop_requested()) return;
         const auto reply = watcher->result();
         running = false;
         message = reply.error;
         emit changed();
-        if (!message.isEmpty()) return;
+        if (token.stop_requested() || !message.isEmpty()) return;
         if (!reply.page.isEmpty()) {
             emit results(reply.page);
             return;
@@ -41,23 +44,24 @@ void BookLookup::run(std::function<Reply()> job, bool local)
         if (local) choose();
         emit artwork(candidate.key(),"data:image/png;base64," + QString::fromLatin1(candidate.thumbnail().toBase64()),local);
     });
-    watcher->setFuture(QtConcurrent::run([job = std::move(job)] {
-        try { return job(); }
+    watcher->setFuture(QtConcurrent::run([job = std::move(job),token] {
+        if (token.stop_requested()) return Reply{};
+        try { return job(token); }
         catch (const std::exception &error) { return Reply{{},{},QString::fromUtf8(error.what())}; }
     }));
 }
 
 void BookLookup::local(const QUrl &file)
 {
-    run([file] { return Reply{{},CoverImage::fromFile(file.toLocalFile()),{}}; },true);
+    run([file](std::stop_token) { return Reply{{},CoverImage::fromFile(file.toLocalFile()),{}}; },true);
 }
 
 void BookLookup::preview(int id)
 {
-    run([id] { return Reply{{},BookSources::cover(id),{}}; });
+    run([id](std::stop_token stop) { return Reply{{},BookSources::cover(id,stop),{}}; });
 }
 
 void BookLookup::search(const QString &provider, const QString &query, int offset)
 {
-    run([=] { return Reply{BookSources::search(provider,query,offset).toVariantMap(),{},{}}; });
+    run([=](std::stop_token stop) { return Reply{BookSources::search(provider,query,offset,stop).toVariantMap(),{},{}}; });
 }

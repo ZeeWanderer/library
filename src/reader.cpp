@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "readerrenderer.h"
 #include "catalog.h"
 
 #include <QDateTime>
@@ -16,22 +17,13 @@
 #include <QSGSimpleTextureNode>
 #include <QStandardPaths>
 #include <QtConcurrent/QtConcurrentRun>
-#include <QtEndian>
+#include <QScopeGuard>
 #include <algorithm>
 #include <stdexcept>
 
 import library.epub;
 
 namespace {
-// Oversample ordinary leaves. Bound the pair's RGBA transfer and the
-// decoded neighborhood on large and very wide displays.
-constexpr QSize rasterLimit{1536,2048};
-
-QSize rasterSize(const PageLayout &layout)
-{
-    return (layout.size*2).boundedTo(rasterLimit);
-}
-
 struct ManagedFile { QString root, libraryId, fileId; };
 
 struct Batch {
@@ -116,48 +108,6 @@ QString renderer()
     return tool;
 }
 
-// mutool emits a sequence of PNGs to stdout. Walk chunk lengths rather than
-// looking for byte patterns that can occur inside compressed illustrations.
-QImage takePage(QByteArrayView &data)
-{
-    if (!data.startsWith("\x89PNG\r\n\x1a\n")) return {};
-    qsizetype pos = 8;
-    while (data.size() - pos >= 12) {
-        const auto length = qFromBigEndian<quint32>(data.data() + pos);
-        if (length > data.size() - pos - 12) return {};
-        const auto type = data.sliced(pos + 4,4);
-        pos += 12 + length;
-        if (type == "IEND") {
-            const auto result = QImage::fromData(data.first(pos),"PNG");
-            data = data.sliced(pos);
-            return result;
-        }
-    }
-    return {};
-}
-
-// The interactive renderer sends uncompressed RGBA. Compressing the
-// visible pair as PNG before decoding it again costs more than painting it.
-QImage takePixmap(QByteArrayView &data)
-{
-    const auto end = data.first(std::min<qsizetype>(data.size(),256)).indexOf("ENDHDR\n");
-    if (end < 0) return {};
-    const auto header = data.first(end).toByteArray().split('\n');
-    if (header.size() < 6 || header[0] != "P7" || !header[1].startsWith("WIDTH ") ||
-        !header[2].startsWith("HEIGHT ") || header[3] != "DEPTH 4" ||
-        header[4] != "MAXVAL 255" || header[5] != "TUPLTYPE RGB_ALPHA") return {};
-    const int width = header[1].mid(6).toInt();
-    const int height = header[2].mid(7).toInt();
-    if (width <= 0 || height <= 0 || width > rasterLimit.width()+2 ||
-        height > rasterLimit.height()+2) return {};
-    data = data.sliced(end+7);
-    const int bytes = width*height*4;
-    if (data.size() < bytes) return {};
-    QImage image(reinterpret_cast<const uchar *>(data.data()),width,height,width*4,QImage::Format_RGBA8888);
-    data = data.sliced(bytes);
-    return image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-}
-
 void prefer(Catalog::Position &saved, const Publication &book)
 {
     const auto observed = QDateTime::fromString(saved.timestamp,Qt::ISODateWithMs);
@@ -181,7 +131,7 @@ void checkViewer(const QString &path, Catalog::Position &saved)
     }
 }
 
-Batch render(const QString &path, QList<int> requested, const std::atomic_bool &stop,
+Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, const std::atomic_bool &stop,
              Catalog::Position saved, PageLayout layout, QSize singlePage, bool initial, QPromise<Batch> &updates)
 {
     Batch result;
@@ -190,8 +140,7 @@ Batch render(const QString &path, QList<int> requested, const std::atomic_bool &
         result.error = "Install MuPDF’s mutool or choose Open in… for an external reader.";
         return result;
     }
-    const bool opening = requested.isEmpty();
-    if (opening) {
+    if (requested.isEmpty()) {
         TextAnchor anchor;
         QStringList spine;
         if (path.endsWith(".epub",Qt::CaseInsensitive)) {
@@ -213,38 +162,11 @@ Batch render(const QString &path, QList<int> requested, const std::atomic_bool &
         if (initial && result.single) layout.size = singlePage;
         if (result.fixed) layout = {};
         result.layout = layout;
-        const auto select = [&](const ReadingIndex &index) {
-            result.total = index.pages.size();
-            result.resume = index.pageAt(saved.locator);
-            if (result.resume > 0 && (saved.locator.startsWith("text-v1:") || saved.locator.startsWith("text-v2:")))
-                result.cursor = saved.locator;
-            const QString needle = anchor.before + anchor.after;
-            const auto range = index.sectionText(anchor.section);
-            const auto pos = range.indexOf(needle);
-            if (needle.size() >= 24 && pos >= 0 && range.indexOf(needle,pos+1) < 0) {
-                const auto base = range.data() - index.text.constData();
-                const int cursor = int(base + pos + anchor.before.size()) - int(anchor.after.isEmpty());
-                result.resume = index.pageFor(cursor);
-                result.cursor = index.location(result.resume,cursor-index.starts[result.resume-1]);
-            }
-            result.resume = std::clamp(result.resume,1,int(index.pages.size()));
-            return result.resume;
-        };
-        const auto show = [&](QByteArrayView data, int page, bool early) {
-            const int first = page - (page-1)%2;
-            for (int number : {first,first+1}) {
-                if (!early && number > result.total) break;
-                const auto image = takePixmap(data);
-                if (image.isNull()) {
-                    result.pages.clear();
-                    return;
-                }
-                result.pages.insert(number,image);
-            }
-            result.resume = page;
+        const auto show = [&](int page, const ReaderRenderer::Pages &pages) {
+            result.pages = pages;
             // The direction and spread restrictions of an opening book
             // must agree with the visible geometry before revealing it.
-            if (early && !stop && !(initial && (result.single || result.rtl || result.fixed))) {
+            if (!stop && !(initial && (result.single || result.rtl || result.fixed))) {
                 Batch visible;
                 visible.preview = true;
                 visible.resume = page;
@@ -252,57 +174,51 @@ Batch render(const QString &path, QList<int> requested, const std::atomic_bool &
                 updates.addResult(std::move(visible));
             }
         };
-        result.index = ReadingIndex::build(tool,path,layout,spine,stop,saved.locator,rasterSize(layout),select,show);
+        result.index = worker.open(tool,path,layout,spine,stop,saved.locator,show);
         if (stop) return {};
         result.total = result.index.pages.size();
         if (result.total > 0) {
-            const int page = select(result.index);
-            const int start = page - (page-1)%2;
+            const auto &index = result.index;
+            result.resume = index.pageAt(saved.locator);
+            if (result.resume > 0 && (saved.locator.startsWith("text-v1:") || saved.locator.startsWith("text-v2:")))
+                result.cursor = saved.locator;
+            const QString needle = anchor.before + anchor.after;
+            const auto range = index.sectionText(anchor.section);
+            const auto pos = needle.size() >= 24 ? range.indexOf(needle) : -1;
+            if (pos >= 0 && range.indexOf(needle,pos+1) < 0) {
+                const auto base = range.data() - index.text.constData();
+                const int cursor = int(base + pos + anchor.before.size()) - int(anchor.after.isEmpty());
+                result.resume = index.pageFor(cursor);
+                result.cursor = index.location(result.resume,cursor-index.starts[result.resume-1]);
+            }
+            result.resume = std::clamp(result.resume,1,result.total);
+            const int start = result.resume - (result.resume-1)%2;
             if (result.pages.contains(start)) {
                 result.pages.remove(result.total+1);
                 return result;
             }
-            result.pages.clear();
-            // Older mutool builds may lack the scripting PAM encoder.
             requested << start;
             if (start < result.total) requested << start+1;
         }
+        // A successful preview alone says nothing about the final page
+        // count. Fall back to draw if the remainder of the index failed.
+        result.pages.clear();
     }
-    QStringList range;
-    for (int number : requested) range << QString::number(number);
-    QByteArray output, diagnostics;
-    result.error = "This edition could not be rendered. Try Open in… from the book menu.";
-    const bool fallback = requested.isEmpty();
-    const QStringList args{"draw","-a","-N","-W",QString::number(layout.size.width()),
-        "-H",QString::number(layout.size.height()),"-S",QString::number(layout.font),
-        "-o","-","-F","png","-c","rgba","-w",QString::number(rasterSize(layout).width()),
-        "-h",QString::number(rasterSize(layout).height()),path,
-        fallback ? QString("1,2,N") : range.join(',')};
-    if (!runMuPDF(tool,args,stop,output,diagnostics)) return result;
-
-    // Require a page report for every raster. Never silently accept a
-    // clamped page number if the source was replaced between batches.
-    const auto prefix = "page " + QFile::encodeName(path) + " ";
-    QList<int> numbers;
-    for (const auto &line : diagnostics.split('\n')) {
-        if (line.startsWith(prefix)) numbers << line.mid(prefix.size()).trimmed().toInt();
+    if (!requested.isEmpty()) {
+        // Yield to the scheduler after each streamed pair. A jump can
+        // supersede speculative work, and two raw pages fit a 32 MiB reply.
+        result.pages = worker.paint(requested.mid(0,2),layout,stop);
     }
-    if (fallback) {
-        if (numbers.size() != 3 || numbers[0] != 1 || numbers[2] < 1 ||
-            numbers[1] != std::min(2,numbers[2])) return result;
-        result.total = numbers.last();
-        if (result.total > 100000) return result;
-        result.index.pages.resize(result.total);
-        result.index.starts.resize(result.total);
-        result.resume = std::clamp(result.index.pageAt(saved.locator),1,result.total);
-    } else if (numbers != requested) return result;
-    QByteArrayView data(output);
-    for (int n : numbers) {
-        auto page = takePage(data);
-        if (page.isNull()) return result;
-        result.pages.insert(n,page.convertToFormat(QImage::Format_RGBA8888_Premultiplied));
+    if (result.pages.isEmpty()) {
+        result.pages = ReaderRenderer::draw(tool,path,layout,requested,stop,result.total);
+        if (result.pages.isEmpty())
+            result.error = "This edition could not be rendered. Try Open in… from the book menu.";
+        else if (requested.isEmpty()) {
+            result.index.pages.resize(result.total);
+            result.index.starts.resize(result.total);
+            result.resume = std::clamp(result.index.pageAt(saved.locator),1,result.total);
+        }
     }
-    result.error.clear();
     return result;
 }
 }
@@ -310,6 +226,8 @@ Batch render(const QString &path, QList<int> requested, const std::atomic_bool &
 ReaderDocument::~ReaderDocument()
 {
     *stopped = true;
+    searchStop.request_stop();
+    if (worker) worker->thread()->quit();
 }
 
 void ReaderDocument::open(const QString &source, const QString &id,
@@ -341,14 +259,16 @@ void ReaderDocument::choose(const QUrl &url)
 
 void ReaderDocument::search(const QString &term)
 {
-    const auto serial = ++searchSerial;
+    searchStop.request_stop();
+    searchStop = std::stop_source{};
+    const auto token = searchStop.get_token();
     if (term.trimmed().isEmpty()) return emit found({});
     auto *watcher = new QFutureWatcher<QVariantList>(this);
-    connect(watcher,&QFutureWatcher<QVariantList>::finished,this,[this,watcher,serial] {
+    connect(watcher,&QFutureWatcher<QVariantList>::finished,this,[this,watcher,token] {
         watcher->deleteLater();
-        if (serial == searchSerial) emit found(watcher->result());
+        if (!token.stop_requested()) emit found(watcher->result());
     });
-    watcher->setFuture(QtConcurrent::run([index=index,term] { return index.search(term); }));
+    watcher->setFuture(QtConcurrent::run([index=index,term,token] { return index.search(term,token); }));
 }
 
 void ReaderDocument::repaginate(QSize page, QSize singlePage, int font)
@@ -377,7 +297,7 @@ void ReaderDocument::repaginate(QSize page, QSize singlePage, int font)
             total = index.pages.size();
             current = page;
             if (pending) pending = std::clamp(index.pageAt(pendingLocation),1,total);
-            ++searchSerial;
+            searchStop.request_stop();
             emit indexChanged();
         }
     }
@@ -525,7 +445,7 @@ void ReaderDocument::prepare()
                 if (initial) wanted = batch.layout;
                 layout = wanted;
                 index = batch.index;
-                ++searchSerial;
+                searchStop.request_stop();
                 if (initial) {
                     annotations = batch.marks;
                     localState = batch.localState;
@@ -555,8 +475,15 @@ void ReaderDocument::prepare()
         }
         prepare();
     });
-    job->setFuture(QtConcurrent::run([path = path,request,stop = stopped,root = root,
-                                      libraryId = libraryId,id = fileId,format,initial,cursor = cursor,reuse,singlePage = openingSingle](QPromise<Batch> &updates) {
+    if (!worker) worker = ReaderRenderer::create();
+    QPromise<Batch> promise;
+    job->setFuture(promise.future());
+    QMetaObject::invokeMethod(worker,[worker = worker,updates = std::move(promise),
+                                      path = path,request,stop = stopped,root = root,
+                                      libraryId = libraryId,id = fileId,format,initial,cursor = cursor,reuse,singlePage = openingSingle]() mutable {
+        updates.start();
+        const auto finish = qScopeGuard([&] { updates.finish(); });
+        if (*stop) return;
         try {
             Catalog::Position saved{cursor,{}};
             QVariantList marks;
@@ -580,7 +507,7 @@ void ReaderDocument::prepare()
                 saved = db.readingPosition(managed.fileId);
                 marks = db.readerMarks(managed.fileId);
             }
-            auto batch = *stop ? Batch{} : render(path,request,*stop,saved,format,singlePage,initial,updates);
+            auto batch = *stop ? Batch{} : render(*worker,path,request,*stop,saved,format,singlePage,initial,updates);
             if (!reuse.pages.isEmpty()) {
                 batch.index = reuse;
                 batch.total = reuse.pages.size();
@@ -596,7 +523,7 @@ void ReaderDocument::prepare()
             batch.error = QString::fromUtf8(e.what());
             updates.addResult(std::move(batch));
         }
-    }));
+    },Qt::QueuedConnection);
 }
 
 void ReaderLeaf::setDocument(ReaderDocument *value)

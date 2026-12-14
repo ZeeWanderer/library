@@ -6,12 +6,15 @@
 #include <QDBusConnectionInterface>
 #include <QDBusReply>
 #include <QGuiApplication>
+#include <QNetworkProxy>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -104,6 +107,25 @@ private slots:
         forward(args);
         forward({"--reader",alias});
         QCOMPARE(readers().size(),1);
+        // The standalone picker already owns a visible window. Its result
+        // must come back through the event loop even for a local alias.
+        {
+            DesktopInstance picker;
+            QSignalSpy resolved(&picker,&DesktopInstance::selectionResolved);
+            picker.claimSelection(alias);
+            QVERIFY(resolved.isEmpty());
+            QTRY_COMPARE(resolved.size(),1);
+            QVERIFY(resolved.first().first().toString().isEmpty());
+            QCOMPARE(readers().size(),1);
+        }
+        {
+            DesktopInstance picker;
+            QSignalSpy resolved(&picker,&DesktopInstance::selectionResolved);
+            picker.claimSelection(source);
+            QTRY_COMPARE(resolved.size(),1);
+            QCOMPARE(resolved.first().first().toString(),source);
+            QCOMPARE(readers().size(),2);
+        }
         // Independent files may have identical contents.
         launch(second,{"--reader",source});
         QTRY_VERIFY(readers().contains(second.processId()));
@@ -113,6 +135,61 @@ private slots:
         launch(first,args);
         QTRY_VERIFY(readers().contains(first.processId()));
         QCOMPARE(readers().size(),2);
+    }
+
+    void cancelLookup()
+    {
+        // A loopback proxy holds the CONNECT request open. No provider or
+        // real library data is needed to check cancellation during I/O.
+        QTcpServer proxy;
+        QVERIFY(proxy.listen(QHostAddress::LocalHost));
+        const auto original = QNetworkProxy::applicationProxy();
+        const auto restore = qScopeGuard([&] { QNetworkProxy::setApplicationProxy(original); });
+        QNetworkProxy::setApplicationProxy({QNetworkProxy::HttpProxy,"127.0.0.1",proxy.serverPort()});
+        BookLookup lookup;
+        QSignalSpy results(&lookup,&BookLookup::results);
+        lookup.search("openlibrary","The Lantern",0);
+        QTRY_VERIFY(proxy.hasPendingConnections());
+        auto *socket = proxy.nextPendingConnection();
+        QTRY_VERIFY(socket->bytesAvailable());
+        lookup.cancel();
+        QVERIFY(!lookup.busy());
+        QTRY_COMPARE_WITH_TIMEOUT(socket->state(),QAbstractSocket::UnconnectedState,1500);
+        QVERIFY(lookup.error().isEmpty());
+        QVERIFY(results.isEmpty());
+    }
+
+    void renderQueue()
+    {
+        if (QStandardPaths::findExecutable("mutool").isEmpty()) QSKIP("Optional mutool unavailable");
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("Passages.epub");
+        writeNovel(path,false,24,12);
+        ReaderDocument book;
+        book.open(path,{},{},{});
+        QTRY_VERIFY(book.ready(5,2));
+        QVERIFY(book.count() >= 24);
+        const auto first = book.image(1);
+        book.jump(11);
+        book.jump(17);
+        book.jump(21);
+        QTRY_COMPARE(book.position(),21);
+        QTRY_VERIFY(book.ready(19,2));
+        QVERIFY(book.image(21) != first);
+        book.jump(1);
+        QTRY_COMPARE(book.position(),1);
+        QCOMPARE(book.image(1),first);
+        book.repaginate({390,540},{390,540},23);
+        book.repaginate({450,630},{450,630},21);
+        QTRY_VERIFY(book.available());
+        QVERIFY(book.image(1).size() != first.size());
+        book.repaginate({500,694},{500,694},19);
+        QTRY_VERIFY(book.available());
+        QCOMPARE(book.image(1),first);
+        book.jump(17);
+        QTRY_COMPARE(book.position(),17);
+        QCOMPARE(book.image(17).size(),first.size());
+        QVERIFY(book.error().isEmpty());
     }
 
     void liveEdits()

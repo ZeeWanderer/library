@@ -144,16 +144,21 @@ Window {
         id: book
         objectName: "readerDocument"
         onChosen: file => {
-            if (reader.instance && !reader.instance.claimSelection(file)) {
-                reader.close()
-                return
-            }
-            reader.path = file
-            reader.layoutText()
-            book.open(file,"","","")
+            if (reader.instance) reader.instance.claimSelection(file)
+            else reader.openSelection(file)
         }
         onOpened: reader.read()
         onPagesChanged: Qt.callLater(reader.resume)
+    }
+    Connections {
+        target: reader.instance
+        function onSelectionResolved(file) { reader.openSelection(file) }
+    }
+    function openSelection(file) {
+        if (!file) { close(); return }
+        path = file
+        layoutText()
+        book.open(file,"","","")
     }
     Component.onCompleted: {
         textSize = settings.size > 0 ? Math.max(13,Math.min(31,settings.size)) : initialFont()
