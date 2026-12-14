@@ -7,7 +7,9 @@ import QtQuick.Controls.Basic
 Popup {
     id: panel
     required property real pointer
+    property bool night: false
     property bool above: false
+    property bool showTip: true
     // Popup.x can be reported back in overlay coordinates after positioning.
     // Keep both the requested position and the arrow in the parent's units.
     readonly property int leftEdge: Math.round(Math.max(5, Math.min(parent.width - width - 5, pointer - width / 2)))
@@ -22,7 +24,8 @@ Popup {
     dim: false
     closePolicy: Popup.CloseOnEscape
     background: PopoverSurface {
-        tip: panel.tip
+        night: panel.night
+        tip: panel.showTip ? panel.tip : -1
         above: panel.above
     }
 }

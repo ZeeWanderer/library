@@ -27,10 +27,10 @@ struct ReadingIndex {
     QVariantList search(const QString &query) const;
     // Resolve the spread against the new index before closing its renderer.
     using SelectSpread = std::function<int(const ReadingIndex &)>;
-    using ShowSpread = std::function<void(QByteArrayView,bool)>;
+    using ShowSpread = std::function<void(QByteArrayView,int,bool)>;
     static ReadingIndex build(const QString &tool, const QString &path, PageLayout layout,
                               const QStringList &spine, const std::atomic_bool &stop,
-                              int section, QSize raster, const SelectSpread &select, const ShowSpread &show);
+                              const QString &location, QSize raster, const SelectSpread &select, const ShowSpread &show);
 };
 
 bool runMuPDF(const QString &tool, const QStringList &args, const std::atomic_bool &stop,

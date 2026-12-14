@@ -14,6 +14,7 @@
 class ReaderDocument : public QObject {
     Q_OBJECT
     QML_ELEMENT
+    Q_PROPERTY(bool previewing READ previewing NOTIFY pagesChanged)
     Q_PROPERTY(int count READ count NOTIFY pagesChanged)
     Q_PROPERTY(bool available READ available NOTIFY pagesChanged)
     Q_PROPERTY(bool displayable READ displayable NOTIFY pagesChanged)
@@ -30,14 +31,15 @@ class ReaderDocument : public QObject {
     Q_PROPERTY(QString author READ author NOTIFY opened)
 public:
     ~ReaderDocument() override;
-    int count() const { return preview.total ? preview.total : total; }
-    bool available() const { return !reflowing() && !pending && displayable(); }
-    bool displayable() const { return ready(current - (current - 1) % 2,2); }
+    int count() const { return total; }
+    bool previewing() const { return preview.page != 0; }
+    bool available() const { return total && !previewing() && !reflowing() && !pending && displayable(); }
+    bool displayable() const { return previewing() || ready(current - (current - 1) % 2,2); }
     QString location() const { return cursor; }
     QVariantList contents() const { return index.contents; }
     QVariantList marks() const;
     bool reflowing() const { return wanted != layout; }
-    int position() const { return preview.total ? preview.page : current; }
+    int position() const { return previewing() ? preview.page : current; }
     bool rightToLeft() const { return rtl; }
     bool singlePages() const { return single; }
     bool fixedLayout() const { return fixed; }
@@ -48,12 +50,12 @@ public:
                           const QString &libraryRoot, const QString &libraryId);
     Q_INVOKABLE void settle(int page);
     Q_INVOKABLE void jump(int page, const QString &location = {});
-    Q_INVOKABLE void resizeText(int font);
+    Q_INVOKABLE void repaginate(QSize page, QSize singlePage, int font);
     Q_INVOKABLE void choose(const QUrl &url);
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void mark(int page, const QString &kind, const QString &body, const QString &existing = {});
     Q_INVOKABLE bool ready(int page, int columns) const;
-    QImage image(int page) const { return (preview.total ? preview.pages : pages).value(page); }
+    QImage image(int page) const { return (previewing() ? preview.pages : pages).value(page); }
 signals:
     void pagesChanged();
     void opened();
@@ -64,6 +66,7 @@ private:
     void prepare();
     void write(std::function<void()> task);
     PageLayout wanted, layout;
+    QSize openingSingle;
     ReadingIndex index;
     // One previous layout suffices for windowed/fullscreen toggles. Keep
     // just its visible spread, never a second full prefetch neighborhood.
@@ -74,7 +77,7 @@ private:
     } previous;
     // Paint only. Interactions continue to use a complete index.
     struct Preview {
-        int total = 0, page = 0;
+        int page = 0;
         QHash<int,QImage> pages;
     } preview;
     QVariantList annotations;

@@ -28,38 +28,83 @@ Window {
         visible: reader.full
         color: "#171510"
     }
-    width: Math.min(1084, Screen.desktopAvailableWidth)
-    height: Math.min(872, Screen.desktopAvailableHeight)
+    // Start near the original spread ratio, in KDE logical coordinates.
+    // Only use the display to choose a starting size. A resize is freeform.
+    readonly property real openingScale: Math.min(2,
+        (Screen.desktopAvailableWidth*0.90-60)/1024, (Screen.desktopAvailableHeight*0.81-124)/748)
+    readonly property size openingSize: Qt.size(Math.round(1024*openingScale)+60,Math.round(748*openingScale)+124)
+    width: openingSize.width
+    height: openingSize.height
     minimumWidth: 396
     minimumHeight: 490 + 2*surface.margin
 
     readonly property bool full: visibility === Window.FullScreen || visibility === Window.Maximized
     readonly property bool fullscreen: visibility === Window.FullScreen
     property bool restoreMaximized: false
-    readonly property int padX: full ? 8 : Math.round(Math.min(30,width*0.035))
+    readonly property int padX: full ? 0 : Math.round(Math.min(30,width*0.035))
     ReaderSurface { id: surface }
     readonly property int viewportHeight: height - 2*surface.margin
-    readonly property int padY: full ? 10 : Math.round(Math.min(62,viewportHeight*0.074))
-    readonly property int columns: width-padX*2 > (viewportHeight-padY*2)*1.08 && !book.singlePages ? 2 : 1
-    readonly property real aspect: columns === 2 ? 1024/748 : 768/1004
-    readonly property int bookWidth: Math.round(Math.min(width-padX*2,(viewportHeight-padY*2)*aspect))
-    readonly property int bookHeight: Math.round(Math.min(viewportHeight-padY*2,(width-padX*2)/aspect))
+    function resetWindowSize() {
+        if (visibility !== Window.Windowed) return
+        // The existing surface includes both transparent curl margins.
+        width = openingSize.width
+        height = openingSize.height + 2*surface.margin
+    }
+    readonly property int padY: full ? 0 : Math.round(Math.min(62,viewportHeight*0.074))
+    readonly property int bookWidth: width-2*padX
+    readonly property int bookHeight: viewportHeight-2*padY
+    readonly property int columns: !book.singlePages && bookWidth >= 800 && bookWidth >= 1.05*bookHeight ? 2 : 1
     readonly property real maxLift: current.height / (columns === 2 ? 3 : 2)
     readonly property real paperScale: Math.max(0.75,Math.min(1.6,bookWidth/(512*columns),bookHeight/748))
     readonly property rect coverRect: Qt.rect(Math.floor((width-bookWidth)/2),Math.floor((height-bookHeight)/2),bookWidth,bookHeight)
     readonly property bool canTurn: active && !controls.directory && !controls.panel
+    readonly property bool canResizeText: active && !controls.directory && (!controls.panel || controls.panel === "appearance") && !book.fixedLayout
     readonly property bool turning: dragging || settle.running
     Core.Settings {
         id: settings
         category: "reader"
-        property int size: 19
+        // Zero leaves the initial font up to the display until the first edit.
+        property int size: 0
         property int theme: 0
     }
-    property alias textSize: settings.size
     property alias theme: settings.theme
-    // The display scales the physical leaves. Repaginate when their logical
-    // height changes so that the type stays at the chosen reading size.
-    readonly property int fontPoints: Math.max(10,Math.min(42, Math.round(textSize*748/bookHeight)))
+    ReaderThemes { id: palettes; selected: reader.theme }
+    readonly property bool automaticTextSize: settings.size === 0
+    property int textSize: 19
+    property bool initialized: false
+    function initialFont(): int {
+        // Qt's physical DPI is in device-independent dots. Bound the
+        // influence of monitors with missing or inaccurate dimensions.
+        const density = Math.max(96, Math.min(135, Screen.pixelDensity*25.4))
+        return Math.max(18, Math.min(28, Math.round(19*Math.sqrt(openingScale*density/100))))
+    }
+    function resetTextSize() {
+        if (book.fixedLayout) return
+        textSize = initialFont()
+        // Clear even an explicit size that matches this monitor's default.
+        settings.size = 0
+    }
+
+    // The engine uses points. Let text occupy the available leaf at the
+    // same scale in every window shape, with space for the header and folio.
+    readonly property real pageUnit: 0.93
+    readonly property int typeWidth: bookWidth-2*Math.round(25*paperScale)
+    readonly property int pageWidth: Math.round(typeWidth*0.955/(columns*pageUnit))
+    readonly property int pageHeight: Math.round((bookHeight-2*Math.round(5.5*paperScale)
+        - Math.max(88,bookHeight*0.121))/pageUnit)
+    readonly property size pageLayout: Qt.size(pageWidth,pageHeight)
+    readonly property size singleLayout: Qt.size(Math.round(typeWidth*0.955/pageUnit),pageHeight)
+    function layoutText() {
+        if (turning) resizeDelay.restart()
+        else book.repaginate(pageLayout,singleLayout,textSize)
+    }
+    onPageLayoutChanged: if (initialized) resizeDelay.restart()
+    onTextSizeChanged: {
+        if (!initialized) return
+        settings.size = textSize
+        resizeDelay.stop()
+        layoutText()
+    }
     function toggleFullscreen() {
         if (!fullscreen) {
             restoreMaximized = visibility === Window.Maximized
@@ -69,20 +114,18 @@ Window {
     }
     function updateSurface() {
         surface.fit(reader, full ? Qt.rect(0,0,0,0) : coverRect, Math.ceil(maxLift))
-        if (reader.total) resizeDelay.restart()
     }
     onCoverRectChanged: Qt.callLater(updateSurface)
     onMaxLiftChanged: Qt.callLater(updateSurface)
     onVisibleChanged: Qt.callLater(updateSurface)
-    onFullChanged: Qt.callLater(updateSurface)
-    onFontPointsChanged: resizeDelay.restart()
+    onFullChanged: {
+        if (controls.panel === "window") controls.panel = ""
+        Qt.callLater(updateSurface)
+    }
     Timer {
         id: resizeDelay
         interval: 60
-        onTriggered: {
-            if (reader.turning) restart()
-            else book.resizeText(reader.fontPoints)
-        }
+        onTriggered: reader.layoutText()
     }
     readonly property int first: book.position - (book.position - 1) % columns
     readonly property int total: book.count
@@ -101,16 +144,17 @@ Window {
         objectName: "readerDocument"
         onChosen: file => {
             reader.path = file
+            reader.layoutText()
             book.open(file,"","","")
         }
-        onOpened: {
-            reader.read()
-            resizeDelay.restart()
-        }
+        onOpened: reader.read()
         onPagesChanged: Qt.callLater(reader.resume)
     }
     Component.onCompleted: {
+        textSize = settings.size > 0 ? Math.max(13,Math.min(31,settings.size)) : initialFont()
+        initialized = true
         updateSurface()
+        layoutText()
         if (path) book.open(path,fileId,libraryRoot,libraryId)
         else Qt.callLater(reader.chooseBook)
     }
@@ -203,8 +247,9 @@ Window {
     Shortcut { sequence: "Ctrl+F"; enabled: reader.active; onActivated: controls.find() }
     Shortcut { sequence: "Ctrl+T"; enabled: reader.active; onActivated: controls.toggleDirectory() }
     Shortcut { sequence: "Ctrl+D"; enabled: reader.canTurn; onActivated: controls.toggleBookmark() }
-    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: reader.canTurn; onActivated: controls.adjust(1) }
-    Shortcut { sequence: "Ctrl+-"; enabled: reader.canTurn; onActivated: controls.adjust(-1) }
+    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: reader.canResizeText; onActivated: controls.adjust(1) }
+    Shortcut { sequence: "Ctrl+-"; enabled: reader.canResizeText; onActivated: controls.adjust(-1) }
+    Shortcut { sequence: "Ctrl+0"; enabled: reader.canResizeText; onActivated: reader.resetTextSize() }
     Shortcut { sequence: "Ctrl+W"; enabled: reader.active; onActivated: reader.close() }
     Shortcut { sequence: "Ctrl+O"; enabled: reader.active && !reader.managed; onActivated: reader.chooseBook() }
     Shortcut {
@@ -237,10 +282,10 @@ Window {
                 width: spread.width / reader.columns
                 height: spread.height
                 x: index * width
-                visible: !controls.directory && book.displayable && !reader.failure && page <= reader.total
+                visible: !controls.directory && book.displayable && !reader.failure && (book.previewing || page <= reader.total)
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    visible: width > 20
+                    visible: width >= Math.min(64,implicitWidth)
                     opacity: controls.shown ? 1 : 0.58
                     y: Math.round(controls.topInset+15.5-5.5*reader.paperScale-height/2)
                     text: reader.columns === 1 || leaf.index === 1 ? reader.bookTitle : reader.author
@@ -248,7 +293,7 @@ Window {
                     width: Math.max(0, parent.width - (controls.shown ? 2*(controls.headSpace-25*reader.paperScale) : 48))
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
-                    color: reader.theme === 2 ? "#565452" : "#71563e"
+                    color: palettes.current.heading
                     font.pixelSize: 13 * spread.scaleFactor
                     font.bold: true
                 }
@@ -256,17 +301,17 @@ Window {
                     document: book
                     number: leaf.page
                     anchors.centerIn: parent
-                    width: parent.width * (book.fixedLayout ? 0.99 : 0.955)
-                    height: parent.height * 0.89
+                    width: book.fixedLayout ? parent.width*0.99 : reader.pageWidth*reader.pageUnit
+                    height: book.fixedLayout ? parent.height*0.89 : reader.pageHeight*reader.pageUnit
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: parent.height * 0.027
-                    text: leaf.page + " of " + reader.total
+                    text: book.previewing ? "" : leaf.page + " of " + reader.total
                     font.pixelSize: 11 * spread.scaleFactor
                     font.bold: true
-                    color: reader.theme === 2 ? "#484744" : "#61492f"
+                    color: palettes.current.folio
                 }
             }
         }
@@ -298,7 +343,11 @@ Window {
         property variant nextMap: following
         property size canvas: Qt.size(reader.bookWidth,reader.bookHeight)
         property size inset: Qt.size(0, reader.turning ? Math.min(reader.coverRect.y, Math.ceil(reader.maxLift)+2) : 0)
-        property real theme: reader.theme
+        property color paperTint: palettes.current.paper
+        property color inkTint: palettes.current.ink
+        property color stockTint: palettes.current.stock
+        property color boardTint: palettes.current.board
+        property color clothTint: palettes.current.cloth
         property real columns: reader.columns
         property real progress: reader.amount
         property real direction: reader.side
@@ -320,7 +369,7 @@ Window {
         id: paper
         z: 1
         parent: cover
-        enabled: !controls.directory
+        enabled: !controls.directory && !controls.panel
         anchors.fill: parent
         property real startX
         property real startY
@@ -329,22 +378,35 @@ Window {
         property real speed
         property bool moved
         preventStealing: true
-        property bool middle
+        // iPad tap bands at 768×1004 and 1024×748. The top corners
+        // narrow to leave the running head and toolbar available.
+        readonly property bool portrait: height > width
+        readonly property real scaleUnit: Math.max(0.7,Math.min(1.6,
+            width/(portrait ? 768 : 1024),height/(portrait ? 1004 : 748)))
+        readonly property real header: (portrait ? 70 : 50)*scaleUnit
+        readonly property real edge: (portrait ? 110 : 82)*scaleUnit
+        readonly property real corner: (portrait ? 70 : 30)*scaleUnit
         onPressed: mouse => {
-            middle = mouse.x > width * 0.27 && mouse.x < width * 0.73
             startX = lastX = mouse.x
             startY = mouse.y
             moved = false
-            if (!reader.begin(mouse.x > width/2 ? 1 : -1, mouse.y/height, false)) return
-            reader.dragging = true
             lastTime = Date.now()
             speed = 0
         }
         onPositionChanged: mouse => {
+            if (!moved) {
+                if (Math.hypot(mouse.x-startX,mouse.y-startY) < Qt.styleHints.startDragDistance) return
+                moved = true
+                if (!reader.full && startY < header && Math.min(startX,width-startX) > corner) {
+                    reader.startSystemMove()
+                    return
+                }
+                if (!reader.begin(startX > width/2 ? 1 : -1, startY/height, false)) return
+                reader.dragging = true
+            }
             if (!reader.dragging) return
             const time = Date.now()
             const travel = (startX-mouse.x) * reader.side
-            if (Math.abs(travel) > 4 || Math.abs(startY-mouse.y) > 4) moved = true
             if (time > lastTime) {
                 speed = (lastX-mouse.x)*reader.side*1000/(time-lastTime)
                 lastTime = time
@@ -353,22 +415,26 @@ Window {
             reader.amount = Math.min(0.999,Math.max(0,travel*reader.columns/(2*width)))
             reader.offset = (mouse.y-startY)*reader.columns/width
         }
-        onReleased: mouse => {
-            if (middle && !moved && !settle.running && Math.abs(mouse.x-startX)<5 && Math.abs(mouse.y-startY)<5) {
-                reader.resetTurn()
-                controls.shown = !controls.shown
+        onReleased: {
+            if (!moved) {
+                if (Math.min(startX,width-startX) >= (startY < header ? corner : edge)) {
+                    controls.toggleControls()
+                } else if (reader.begin(startX > width/2 ? 1 : -1,startY/height,true)) {
+                    reader.offset = reader.anchor > 0.5 ? -0.18 : 0.18
+                    reader.finish(true)
+                }
                 return
             }
             if (!reader.dragging) return
             const velocity = Date.now() - lastTime < 95 ? speed : 0
             const across = reader.amount * 2 / reader.columns
-            if (!moved) reader.offset = reader.anchor > 0.5 ? -0.18 : 0.18
-            reader.finish(!moved || (velocity > -300 && (across > 0.36 || (velocity > 300 && across > 0.035))))
+            reader.finish(velocity > -300 && (across > 0.36 || (velocity > 300 && across > 0.035)))
         }
         onCanceled: { if (reader.dragging) reader.finish(false) }
     }
     MouseArea {
         parent: cover
+        enabled: controls.directory && !controls.panel && !reader.full
         width: parent.width
         height: Math.max(39,parent.height * 0.072)
         z: 2
@@ -376,6 +442,7 @@ Window {
     }
     ReaderControls {
         id: controls
+        themes: palettes
         z: 4
         parent: cover
         anchors.fill: parent
@@ -385,6 +452,7 @@ Window {
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.RightButton
+        enabled: !reader.turning
         onPressed: mouse => controls.context(mouse.x-cover.x, mouse.y-cover.y)
     }
     WindowEdges {

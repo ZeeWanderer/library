@@ -12,7 +12,11 @@ layout(std140, binding = 0) uniform Params {
     float anchorY;
     float lift;
     float binding;
-    float theme;
+    vec4 paperTint;
+    vec4 inkTint;
+    vec4 stockTint;
+    vec4 boardTint;
+    vec4 clothTint;
 } u;
 layout(binding = 1) uniform sampler2D currentMap;
 layout(binding = 2) uniform sampler2D nextMap;
@@ -37,9 +41,7 @@ vec2 sheetEdges(vec2 p, float h, float w, float insetY) {
     return vec2(max(-p.x,p.x-1.0),dip-min(p.y,h-p.y));
 }
 vec3 tone(vec3 c) {
-    if (u.theme > 1.5) return vec3(0.106,0.10,0.092) + (1.0-c)*vec3(0.84,0.815,0.77);
-    if (u.theme > 0.5) return c * vec3(0.989,0.928,0.81);
-    return c;
+    return mix(u.inkTint.rgb,u.paperTint.rgb,c);
 }
 vec2 spreadUV(vec2 p, float h) {
     float x = 1.0 + (p.x - 1.0) / u.columns;
@@ -130,24 +132,20 @@ void main() {
     vec2 inset = floor(vec2(25.0,5.5)*scale + 0.5)/scale;
     vec2 inner = size-2.0*inset;
     bool spread = u.columns > 1.0;
-    bool night = u.theme > 1.5;
     float spine = abs(p.x-u.binding*size.x);
     float edge = rounded(p,size,8.0);
     float alpha = coverage(edge);
-    vec3 board = (night ? vec3(0.145,0.142,0.137) : vec3(0.923,0.855,0.701))
-                 *(1.0-0.42*exp(1.6*min(0.0,edge)));
+    vec3 board = u.boardTint.rgb*(1.0-0.42*exp(1.6*min(0.0,edge)));
     if (spine < (spread ? 0.275 : 0.59)*size.x && y < 17.0) {
         float stitch = sin(p.x*2.7)*sin(p.y*2.6);
-        vec3 cloth = night ? vec3(0.17) : vec3(0.48,0.34,0.18);
-        board = cloth*(0.88+0.29*stitch-0.48*exp(-spine/10.0));
+        board = u.clothTint.rgb*(0.88+0.29*stitch-0.48*exp(-spine/10.0));
     }
     // A single page has a cut edge only opposite its bound side.
     float fore = spread ? x : size.x-spine;
     float stepX = clamp((fore-9.0)/3.2,0.0,5.0);
     float depth = floor(stepX);
     float dist = min(fore-8.5,y-(11.0-depth*1.1+bindingDip(spine)));
-    vec3 stock = night ? vec3(0.22) : u.theme > 0.5 ? vec3(0.966,0.927,0.817) : vec3(0.97,0.968,0.96);
-    vec3 stack = stock*(0.89+depth*0.018-0.35*exp(-fract(stepX)*5.0));
+    vec3 stack = u.stockTint.rgb*(0.89+depth*0.018-0.35*exp(-fract(stepX)*5.0));
     vec2 uv = (p-inset)/inner;
     float trough = foldShadow(spine);
     bool moving = u.progress>0.0 && u.progress<1.0;

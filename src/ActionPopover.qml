@@ -39,6 +39,7 @@ ShelfPopover {
         }
     }
     contentItem: PopoverFrame {
+        night: menu.night
         ListView {
             id: list
             anchors.fill: parent
@@ -54,6 +55,7 @@ ShelfPopover {
                 focusPolicy: Qt.NoFocus
                 required property int index
                 required property var modelData
+                objectName: modelData.name || ""
                 width: list.width
                 height: 45
                 enabled: !modelData.disabled
@@ -66,7 +68,8 @@ ShelfPopover {
                         anchors { left: parent.left; right: sizes.active ? sizes.left : hint.left; leftMargin: 14; rightMargin: 8; verticalCenter: parent.verticalCenter }
                         text: option.modelData.label
                         textFormat: Text.PlainText
-                        color: option.enabled ? "#633614" : "#b4a18e"
+                        color: menu.night ? (option.enabled ? "white" : "#999999")
+                                          : (option.enabled ? "#633614" : "#b4a18e")
                         font { family: menu.face; pixelSize: 17 }
                         elide: Text.ElideRight
                     }
@@ -76,7 +79,7 @@ ShelfPopover {
                         text: option.modelData.hint || ""
                         textFormat: Text.PlainText
                         font.pixelSize: 13
-                        color: "#86694e"
+                        color: menu.night ? "#d6d6d6" : "#86694e"
                     }
                     Component {
                         id: choices
@@ -123,13 +126,14 @@ ShelfPopover {
                 }
                 background: Rectangle {
                     radius: 4
-                    color: option.down ? "#e5cead" : option.enabled && option.ListView.isCurrentItem
-                           ? "#f1e6d5" : "transparent"
+                    color: option.down ? (menu.night ? "#636363" : "#e5cead")
+                         : option.enabled && option.ListView.isCurrentItem
+                           ? (menu.night ? "#464646" : "#f1e6d5") : "transparent"
                     Rectangle {
                         visible: option.index > 0
                         width: parent.width
                         height: option.modelData.group ? 2 : 1
-                        color: option.modelData.group ? "#d1bdab" : "#ded8d0"
+                        color: menu.night ? "#4b4b4b" : option.modelData.group ? "#d1bdab" : "#ded8d0"
                     }
                 }
             }

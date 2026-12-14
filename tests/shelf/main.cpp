@@ -22,6 +22,7 @@
 #include <QQuickWindow>
 #include <QQuickTextureFactory>
 #include <QScopeGuard>
+#include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStyleHints>
@@ -580,6 +581,18 @@ private slots:
         for (int i=1; i<=6; ++i) QCOMPARE(index.pageAt(index.location(i)),i);
         QCOMPARE(index.pageAt("text-v1:4:2:2:TextBookText"),2);
         QCOMPARE(index.pageAt("mupdf-v1:4"),4);
+
+        ReadingIndex split;
+        split.pages = {"By the lantern", "2-27 came into view"};
+        split.starts = {0,12};
+        split.text = "Bythelantern227cameintoview";
+        split.spinePages = {1};
+        auto matches = split.search("lantern 2-27");
+        QCOMPARE(matches.size(),1);
+        QCOMPARE(matches.first().toMap()["page"].toInt(),1);
+        QCOMPARE(split.pageAt(matches.first().toMap()["location"].toString()),1);
+        split.spinePages << 2;
+        QVERIFY(split.search("lantern 2-27").isEmpty());
         const auto saved = index.location(6,1);
         index.starts = {0,4,4,4,8,12,16,20};
         index.text = "BookTextBookTextBookText";
@@ -666,6 +679,8 @@ private slots:
         writeNovel(novel,false,3,40);
         QVERIFY(read("passage",novel,false));
         QVERIFY(read("passageResume",novel,false));
+        QVERIFY(read("automaticSize",novel,false));
+        QVERIFY(read("themeResume",novel,false));
         QCOMPARE(db.books().size(),2);
     }
 
@@ -1755,6 +1770,18 @@ private:
     QPointer<QQuickWindow> view;
     int first() const { return view->property("first").toInt(); }
     int target() const { return view->property("destination").toInt(); }
+    QQuickItem *control(const QString &name) const { return visibleControl(view->contentItem(),name); }
+    void click(const QString &name)
+    {
+        QTRY_VERIFY2(control(name),qPrintable(name));
+        auto *item = control(name);
+        QTest::mouseClick(view,Qt::LeftButton,{},item->mapToScene(item->boundingRect().center()).toPoint());
+    }
+    void openMenu(QPoint point)
+    {
+        QTest::mouseClick(view,Qt::RightButton,{},point);
+        QTRY_VERIFY(control("readerFullscreen"));
+    }
 private slots:
     void initTestCase()
     {
@@ -1786,10 +1813,32 @@ private slots:
         const auto original = view->grabWindow();
         QVERIFY(original.save("reader-spread.png"));
         auto *controls = view->findChild<QQuickItem *>("readerControls");
-        auto *document = view->findChild<QObject *>("readerDocument");
+        auto *document = view->findChild<ReaderDocument *>("readerDocument");
         QVERIFY(controls && document);
         const QRect cover = view->property("coverRect").toRect();
         QCOMPARE(view->mask().boundingRect(),cover);
+        // Tapping a line a fifth of the way in toggles the chrome. A
+        // deliberate drag from the same point still lifts the sheet.
+        const QPoint line(cover.right()-cover.width()/5,cover.center().y());
+        QTest::mousePress(view,Qt::LeftButton,{},line);
+        QCOMPARE(target(),0);
+        QTest::mouseRelease(view,Qt::LeftButton,{},line);
+        QVERIFY(!controls->property("shown").toBool());
+        openMenu(cover.bottomRight()-QPoint(18,18));
+        click("readerToggleControls");
+        QTRY_VERIFY(controls->property("shown").toBool());
+        QTest::mousePress(view,Qt::LeftButton,{},line);
+        QTest::mouseMove(view,line-QPoint(120,0));
+        QTRY_VERIFY(view->property("dragging").toBool());
+        QTest::mouseMove(view,line);
+        QTest::mouseRelease(view,Qt::LeftButton,{},line);
+        QTRY_COMPARE(target(),0);
+        QVERIFY(controls->property("shown").toBool());
+        QCOMPARE(first(),1);
+        QTest::mouseClick(view,Qt::LeftButton,{},QPoint(cover.right()-45,line.y()));
+        QTRY_COMPARE(first(),3);
+        QTest::mouseClick(view,Qt::LeftButton,{},QPoint(cover.left()+45,line.y()));
+        QTRY_COMPARE(first(),1);
         auto *sheet = visibleControl(view->contentItem(),"bookSheet");
         auto *contents = visibleControl(view->contentItem(),"readerContents");
         auto *scrub = visibleControl(view->contentItem(),"pageScrubber");
@@ -1951,15 +2000,60 @@ private slots:
         QTest::qWait(240);
         QVERIFY(view->grabWindow().save("reader-search.png"));
         QTest::keyClick(view,Qt::Key_Escape);
-        const auto toggle = [&](const QString &name) {
-            auto *item = visibleControl(view->contentItem(), name);
-            QVERIFY(item);
-            QTest::mouseClick(view,Qt::LeftButton,{},item->mapToScene(item->boundingRect().center()).toPoint());
-        };
-        toggle("readerAppearance");
+        click("readerAppearance");
         QTRY_COMPARE(controls->property("panel").toString(),"appearance");
         QTest::qWait(100);
         QVERIFY(view->grabWindow().save("reader-appearance.png"));
+        const int originalSize = view->property("textSize").toInt();
+        auto *percent = control("readerResetText");
+        QVERIFY(percent);
+        QCOMPARE(percent->property("text").toString(),"100%");
+        click("readerLarger");
+        QCOMPARE(view->property("textSize").toInt(),originalSize+1);
+        QCOMPARE(percent->property("text").toString(),
+                 QString::number(qRound(100.*(originalSize+1)/originalSize))+"%");
+        QTRY_VERIFY(view->property("ready").toBool());
+        QTest::mouseMove(view,percent->mapToScene(percent->boundingRect().center()).toPoint());
+        QTRY_VERIFY(control("readerHint"));
+        const auto location = document->location();
+        const auto pageCount = document->count();
+        const auto imageKey = document->image(document->position()).cacheKey();
+        const auto swatch = [&](int key) { return control("readerTheme"+QString::number(key)); };
+        QSet<QRgb> papers;
+        for (const int theme : {1,3,2,4,5,0}) {
+            const bool dark = theme == 2 || theme == 4 || theme == 5;
+            click("readerTheme"+QString::number(theme));
+            QTRY_VERIFY(!control("readerHint"));
+            QCOMPARE(view->property("theme").toInt(),theme);
+            for (int key = 0; key < 6; ++key) {
+                QVERIFY(swatch(key));
+                QCOMPARE(swatch(key)->property("highlighted").toBool(),key == theme);
+            }
+            QCOMPARE(swatch(theme)->y(),swatch(dark ? 2 : 0)->y());
+            QVERIFY(swatch(2)->y() >= swatch(0)->height());
+            QTest::qWait(60);
+            const auto frame = view->grabWindow();
+            auto *panel = control("readerPopover");
+            QVERIFY(panel);
+            const auto point = panel->mapToScene({7,50})*frame.devicePixelRatio();
+            QCOMPARE(frame.pixelColor(point.toPoint()),QColor(dark ? "#333333" : "#f1eee5"));
+            const auto margin = controls->mapToScene({48,controls->height()/2});
+            const auto paper = frame.pixel((margin*frame.devicePixelRatio()).toPoint());
+            QCOMPARE(qGray(paper)<128,dark);
+            papers.insert(paper);
+            QCOMPARE(document->location(),location);
+            QCOMPARE(document->count(),pageCount);
+            QCOMPARE(document->image(document->position()).cacheKey(),imageKey);
+            QCOMPARE(view->property("textSize").toInt(),originalSize+1);
+            QVERIFY(frame.save(QString("reader-type-%1.png").arg(theme)));
+        }
+        QCOMPARE(papers.size(),6);
+        click("readerSmaller");
+        QCOMPARE(view->property("textSize").toInt(),originalSize);
+        QTRY_VERIFY(view->property("ready").toBool());
+        QVERIFY(!view->property("automaticTextSize").toBool());
+        QTest::keyClick(view,Qt::Key_0,Qt::ControlModifier);
+        QVERIFY(view->property("automaticTextSize").toBool());
         QTest::keyClick(view,Qt::Key_Escape);
         view->setProperty("textSize",29);
         QTRY_VERIFY(view->property("total").toInt()>5 && view->property("ready").toBool());
@@ -1969,18 +2063,25 @@ private slots:
         QVERIFY(view->grabWindow().save("reader-large.png"));
         view->setProperty("textSize",19);
         QTRY_COMPARE(first(),4);
-        QTest::mouseClick(view,Qt::RightButton,{},QPoint(300,370));
+        openMenu(view->property("coverRect").toRect().center());
         QTRY_COMPARE(controls->property("panel").toString(),"window");
         QTest::qWait(100);
         QVERIFY(view->grabWindow().save("reader-menu.png"));
-        toggle("readerWindowAction0");
+        click("readerFullscreen");
         QTRY_COMPARE(view->visibility(),QWindow::FullScreen);
         QTRY_COMPARE(view->height(),view->property("viewportHeight").toInt());
+        QTRY_COMPARE(view->property("coverRect").toRect(),QRect(QPoint(),view->size()));
+        QCOMPARE(view->property("textSize").toInt(),19);
         QCOMPARE(view->color().alpha(),0);
         QTest::qWait(400);
         QTRY_VERIFY(view->property("ready").toBool());
         QVERIFY(view->grabWindow().save("reader-fullscreen.png"));
         focusForInput(view);
+        openMenu(view->property("coverRect").toRect().center());
+        QVERIFY(!control("readerResetWindow"));
+        QTest::keyClick(view,Qt::Key_Escape);
+        QTRY_VERIFY(!control("readerFullscreen"));
+        QCOMPARE(view->visibility(),QWindow::FullScreen);
         QTest::keyClick(view,Qt::Key_F11);
         QTRY_COMPARE(view->visibility(),QWindow::Windowed);
         QCOMPARE(view->color().alpha(),0);
@@ -2046,33 +2147,33 @@ private slots:
         doc->jump(hit["page"].toInt(),location);
         // Change type before the jump's raster has necessarily arrived.
         view->setProperty("textSize",28);
-        doc->resizeText(28);
         QVERIFY(doc->displayable());
         QTRY_VERIFY(doc->available() && doc->count()>count);
         QCOMPARE(doc->location(),location);
         doc->mark(doc->position(),"bookmark","Lantern");
         const int largePage = doc->position();
         const auto largeImage = doc->image(largePage).cacheKey();
-        doc->resizeText(24);
+        view->setProperty("textSize",24);
         QTRY_VERIFY(doc->available());
         QCOMPARE(doc->location(),location);
         // Supersede another layout before its worker can publish anything.
         // Restoring the last spread requires no new raster or cursor write.
-        doc->resizeText(30);
-        doc->resizeText(28);
+        view->setProperty("textSize",30);
+        view->setProperty("textSize",28);
         QVERIFY(doc->available());
         QCOMPARE(doc->position(),largePage);
         QCOMPARE(doc->image(largePage).cacheKey(),largeImage);
         QCOMPARE(doc->location(),location);
         auto *controls = visibleControl(view->contentItem(),"readerControls");
         QVERIFY(controls);
-        const auto click = [&](const QString &name) {
-            auto *item = visibleControl(controls,name);
-            QVERIFY(item);
-            QTest::mouseClick(view,Qt::LeftButton,{},item->mapToScene(item->boundingRect().center()).toPoint());
-        };
         click("readerAppearance");
+        QCOMPARE(controls->property("panel").toString(),"appearance");
+        const auto pop = visibleControl(controls,"readerPopover");
+        QVERIFY(pop);
+        // Wait for the Column to position the newly visible buttons.
+        QTRY_VERIFY(pop->height() >= 3*31+24);
         click("readerAddNote");
+        QCOMPARE(controls->property("panel").toString(),"note");
         auto *editor = visibleControl(controls,"readerNoteText");
         QVERIFY(editor && editor->setProperty("text","Watch the water"));
         QVERIFY(resizeWindow(view,{540,690}));
@@ -2090,13 +2191,15 @@ private slots:
         QTRY_VERIFY(doc->available() && doc->position()==1);
         doc->jump(doc->marks().first().toMap()["page"].toInt(),location);
         QTRY_VERIFY(doc->available() && doc->location()==location);
-        view->setProperty("textSize",19);
+        view->setProperty("textSize",23);
+        QTRY_VERIFY(doc->available());
     }
 
     void passageResume()
     {
         auto *doc = view->findChild<ReaderDocument *>();
         QVERIFY(doc && doc->location().contains(":Lantern227"));
+        QCOMPARE(view->property("textSize").toInt(),23);
         QCOMPARE(doc->marks().size(),2);
         QCOMPARE(doc->marks().last().toMap()["label"].toString(),"Watch the water");
         QCOMPARE(doc->marks().last().toMap()["page"].toInt(),doc->position());
@@ -2105,6 +2208,70 @@ private slots:
         doc->search("Lantern 2-27");
         QTRY_COMPARE(hits.size(),1);
         QCOMPARE(hits.takeFirst().first().toList().value(0).toMap()["page"].toInt(),doc->position());
+        const auto location = doc->location();
+        const QSize opening(view->width(),view->property("viewportHeight").toInt());
+        QVERIFY(resizeWindow(view,{540,690}));
+        QTRY_COMPARE(view->property("columns").toInt(),1);
+        QTest::qWait(100);
+        QTRY_VERIFY(doc->available());
+        const auto cover = view->property("coverRect").toRect();
+        const auto inner = cover.topLeft()+QPoint(cover.width()/4,cover.height()/2);
+        QTest::mouseClick(view,Qt::LeftButton,{},inner);
+        QVERIFY(!control("readerAppearance"));
+        QTest::mouseClick(view,Qt::LeftButton,{},inner);
+        QVERIFY(control("readerAppearance"));
+        openMenu(cover.center());
+        QTest::mouseClick(view,Qt::LeftButton,{},cover.topLeft()+QPoint(30,100));
+        QTRY_VERIFY(!control("readerFullscreen"));
+        QVERIFY(control("readerAppearance"));
+        openMenu(cover.topLeft()+QPoint(32,80));
+        click("readerResetWindow");
+        QTRY_COMPARE(view->width(),opening.width());
+        QTRY_COMPARE(view->property("viewportHeight").toInt(),opening.height());
+        QTest::qWait(120);
+        QTRY_VERIFY(doc->available());
+        QCOMPARE(view->property("coverRect").toRect(),view->mask().boundingRect());
+        QCOMPARE(view->property("textSize").toInt(),23);
+        QCOMPARE(doc->location(),location);
+        click("readerAppearance");
+        QTRY_VERIFY(control("readerPopover") && control("readerPopover")->height() > 130);
+        click("readerTheme1");
+        click("readerResetText");
+        QVERIFY(view->property("automaticTextSize").toBool());
+        QCOMPARE(control("readerResetText")->property("text").toString(),"100%");
+        QCOMPARE(view->property("theme").toInt(),1);
+        QTRY_VERIFY(doc->available());
+        QCOMPARE(doc->location(),location);
+    }
+
+    void automaticSize()
+    {
+        QVERIFY(view->property("automaticTextSize").toBool());
+        QCOMPARE(view->property("theme").toInt(),1);
+        int size = 0;
+        QVERIFY(QMetaObject::invokeMethod(view,"initialFont",Q_RETURN_ARG(int,size)));
+        QCOMPARE(view->property("textSize").toInt(),size);
+        view->setProperty("theme",2);
+        openMenu(view->property("coverRect").toRect().center());
+        QTest::qWait(70);
+        QVERIFY(view->grabWindow().save("reader-menu-night.png"));
+        click("readerToggleControls");
+        QVERIFY(!control("readerAppearance"));
+        QTest::mouseClick(view,Qt::LeftButton,{},view->property("coverRect").toRect().center());
+        click("readerAppearance");
+        QTRY_VERIFY(control("readerPopover") && control("readerPopover")->height() >= 180);
+        click("readerTheme5");
+        QCOMPARE(view->property("theme").toInt(),5);
+    }
+
+    void themeResume()
+    {
+        QCOMPARE(view->property("theme").toInt(),5);
+        click("readerAppearance");
+        QTRY_VERIFY(control("readerTheme5"));
+        QCOMPARE(control("readerTheme5")->property("text").toString(),"Slate");
+        QVERIFY(control("readerTheme5")->property("highlighted").toBool());
+        QVERIFY(control("readerControls")->property("night").toBool());
     }
 
     void movedBook()

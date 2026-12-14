@@ -4,12 +4,13 @@ import QtQuick.Shapes
 
 Item {
     id: panel
+    property bool night: false
     property bool above: false
     property int tip: -1
     readonly property bool pointed: tip >= 0
     Rectangle {
         x: -3; y: 4; width: parent.width + 6; height: parent.height + 2
-        color: "#40260600"; radius: 10
+        color: panel.night ? "#66000000" : "#40260600"; radius: 10
     }
 
     // One continuous contour keeps fractional scales from opening a seam
@@ -36,8 +37,8 @@ Item {
             PathSvg { path: frame.outline }
         }
         ShapePath {
-            fillColor: "#f1eee5"
-            strokeColor: "#835f39"
+            fillColor: panel.night ? "#333333" : "#f1eee5"
+            strokeColor: panel.night ? "#090909" : "#835f39"
             strokeWidth: 1
             joinStyle: ShapePath.RoundJoin
             PathSvg { path: frame.outline }
@@ -46,10 +47,11 @@ Item {
     Rectangle {
         visible: !panel.pointed
         anchors.fill: parent
-        radius: 8; color: "#f2ede4"; border.width: 2; border.color: "#75533a"
+        radius: 8; color: panel.night ? "#333333" : "#f2ede4"
+        border.width: 2; border.color: panel.night ? "#090909" : "#75533a"
         Rectangle {
             anchors.fill: parent; anchors.margins: 2
-            radius: 6; color: "transparent"; border.color: "#fffffb"
+            radius: 6; color: "transparent"; border.color: panel.night ? "#555555" : "#fffffb"
         }
     }
 }

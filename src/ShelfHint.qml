@@ -60,9 +60,9 @@ PopoverSurface {
             wrapMode: Text.Wrap
             elide: Text.ElideRight
             maximumLineCount: 2
-            color: "#643712"
+            color: bubble.night ? "white" : "#643712"
         }
         Line { id: title; font { pixelSize: 15; family: "serif"; bold: true } }
-        Line { id: detail; visible: !!text; font.pixelSize: 13; color: "#825a38" }
+        Line { id: detail; visible: !!text; font.pixelSize: 13; color: bubble.night ? "#d6d6d6" : "#825a38" }
     }
 }

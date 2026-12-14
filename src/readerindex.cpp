@@ -68,7 +68,7 @@ private:
     const std::atomic_bool &stopped;
 };
 
-ReadingIndex parseIndex(const QByteArray &data, const std::atomic_bool &stop)
+ReadingIndex parseIndex(const QByteArray &data, const std::atomic_bool &stop, int *chapterBase = nullptr)
 {
     ReadingIndex result;
     int count = 0;
@@ -84,6 +84,7 @@ ReadingIndex parseIndex(const QByteArray &data, const std::atomic_bool &stop)
         const auto row = QJsonDocument::fromJson(line.toByteArray()).array();
         if (!count) {
             count = row.at(0).toInt();
+            if (chapterBase) *chapterBase = row.at(3).toInt(-1);
             if (count <= 0 || count > 100000) return {};
             // Some engines skip spine items or cannot resolve their links.
             // Never assign an ambiguous section number to a saved location.
@@ -134,65 +135,84 @@ bool runMuPDF(const QString &tool, const QStringList &args, const std::atomic_bo
 
 ReadingIndex ReadingIndex::build(const QString &tool, const QString &path, PageLayout layout,
                                  const QStringList &spine, const std::atomic_bool &stop,
-                                 int section, QSize raster, const SelectSpread &select, const ShowSpread &show)
+                                 const QString &location, QSize raster, const SelectSpread &select, const ShowSpread &show)
 {
     // mutool run's readline consumes at most 255 bytes. Keep every data
     // chunk ASCII and harmless as a comment if the interpreter stops reading
     // parameters early. Decode only after reassembling the complete row.
     const QFileInfo book(path);
+    const auto parts = location.split(':');
+    const int section = parts.size() == 7 && parts.first() == "text-v2" ? parts[1].toInt() : 0;
     const QJsonArray params{book.fileName(),layout.size.width(),layout.size.height(),layout.font,
                             QJsonArray::fromStringList(spine),section};
     const auto dataRow = QJsonDocument(params).toJson(QJsonDocument::Compact).toPercentEncoding();
     QByteArray input(
         "function params(){var a=[],s;while(s=readline())a.push(s.slice(2));return JSON.parse(decodeURIComponent(a.join('')))}\n"
         "function visit(l,v){if(!l||v>16)return;for(var i=0;i<l.length&&o.length<5000;i++){var e=l[i],p=e.uri?d.resolveLink(e.uri):-1;if(p>=0)o.push([p+1,v,e.title]);visit(e.down,v+1)}}\n"
-        "var a=params(),d=Document.openDocument(a[0]);d.layout(a[1],a[2],a[3]);var n=d.countPages(),o=[];\n");
+        "var a=params(),d=Document.openDocument(a[0]);d.layout(a[1],a[2],a[3]);var o=[];\n");
     for (qsizetype i=0; i<dataRow.size(); i+=240)
         input.append("//").append(dataRow.mid(i,240)).append('\n');
-    input += "\ntry{visit(d.loadOutline(),0)}catch(e){} var s=[];\n"
-          // Keep void 0 on this line. The REPL echoes the last push's return
-          // value otherwise, which would be mistaken for the page header.
-          "for(var j=0;j<a[4].length;j++){try{s.push(d.resolveLink(a[4][j])+1)}catch(e){s.push(0)}} "
-          "var k=a[5]-1,lo=s[k]-1,hi=k+1<s.length?s[k+1]-1:n;void 0;\n"
-          "function rows(local){print(JSON.stringify([n,o,s]));if(n>0&&n<=100000)for(var i=0;i<n;i++)"
-          "print(JSON.stringify([local&&(i<lo||i>=hi)?'':d.loadPage(i).toStructuredText().asText()]))}\n";
+    input += "\nfunction resolve(i){try{return d.resolveLink(a[4][i])}catch(e){return -1}}\n"
+             "function rows(lo,hi){for(var i=lo;i<hi;i++)print(JSON.stringify([d.loadPage(i).toStructuredText().asText()]))}\n";
+    const QByteArray full =
+        "var n=d.countPages(),s=[];try{visit(d.loadOutline(),0)}catch(e){} void 0;\n"
+        "for(var j=0;j<a[4].length;j++)s.push(resolve(j)+1);print(JSON.stringify([n,o,s]));\n"
+        "if(n>0&&n<=100000)rows(0,n)\n";
     QByteArray data;
     const auto stdbuf = QStandardPaths::findExecutable("stdbuf");
     if (stdbuf.isEmpty()) {
         Renderer renderer(tool,{"run"},stop,book.absolutePath());
-        if (!renderer.read(data,input+"rows(false)\n")) return {};
+        if (!renderer.read(data,input+full)) return {};
         return parseIndex(data,stop);
     }
 
-    // A section-local cursor needs only that chapter's text. Its absolute
-    // page number already follows from the spine boundaries. Don't make the
-    // reader wait for search text from hundreds of unrelated chapters.
     Renderer renderer(stdbuf,{"-o0",tool,"run"},stop,book.absolutePath());
-    const bool local = section > 0 && section <= spine.size() && spine.size() > 1;
-    if (!renderer.read(data,input+(local ? "rows(true)\n" : "rows(false)\n"),true)) return {};
-    ReadingIndex index = parseIndex(data,stop);
-    if (index.pages.isEmpty() || stop) return {};
-    if (!local || index.spinePages.size() == spine.size()) {
-        const int first = select(index);
-        const int end = std::min(first+1,int(index.pages.size()));
-        // Only validated integers enter this command. Get each page's
-        // actual bounds, including fixed-layout books with mixed page sizes.
+    // The reply to each command is consumed before the next is sent. Layout
+    // is lazy in MuPDF. Even asking for countPages() would lay out the whole
+    // book, so defer counting and outline links until after the visible pair.
+    const auto exchange = [&](const QByteArray &command, bool more = true) {
+        data.clear();
+        const auto request = input+command;
+        input.clear();
+        return renderer.read(data,request,more);
+    };
+    const auto paint = [&](int page, int end, bool early) {
+        const int first = page - (page-1)%2;
+        // Numeric bounds only. A fixed layout can mix page sizes.
         const auto draw = QStringLiteral(
             "var w=%1,h=%2;for(var i=%3;i<%4;i++){var p=d.loadPage(i),r=p.getBounds(),"
             "z=Math.min(w/(r[2]-r[0]),h/(r[3]-r[1]));"
-            "p.toPixmap([z,0,0,z,0,0],ColorSpace.DeviceRGB,true).asPNG().save('/dev/stdout')}\n")
-            .arg(raster.width()).arg(raster.height()).arg(first-1).arg(end).toLatin1();
-        data.clear();
-        if (first > 0 && first <= end && renderer.read(data,draw,local)) {
-            while (data.startsWith("> ")) data.remove(0,2);
-            show(data,local);
+            "p.toPixmap([z,0,0,z,0,0],ColorSpace.DeviceRGB,true).asPAM().save('/dev/stdout')}\n")
+            .arg(raster.width()).arg(raster.height()).arg(first-1).arg(std::min(first+1,end)).toLatin1();
+        if (!exchange(draw,early)) return;
+        while (data.startsWith("> ")) data.remove(0,2);
+        show(data,page,early);
+    };
+
+    // Resolve the local offset against one spine document. The first page
+    // number accounts for preceding chapters and determines spread parity.
+    // Never use a guessed page, or publish a partial index to search/marks.
+    int preview = 0;
+    if (location.isEmpty()) {
+        preview = 1;
+    } else if (section > 0 && section <= spine.size()) {
+        const QByteArray chapter =
+            "var k=a[5]-1,lo=resolve(k),hi=k+1<a[4].length?resolve(k+1):d.countPages();\n"
+            "if(lo>=0&&hi>lo&&hi<=100000){print(JSON.stringify([hi-lo,[],[],lo]));rows(lo,hi)}\n";
+        if (!exchange(chapter)) return {};
+        int base = -1;
+        const auto local = parseIndex(data,stop,&base);
+        if (base >= 0 && !local.pages.isEmpty()) {
+            const auto cursor = QString("text-v1:%1:%2:1:%3").arg(parts[2],parts[4],parts[6]);
+            preview = base+local.pageAt(cursor);
         }
     }
-    if (!local) return index;
-    // Only the complete index may back navigation, marks and persistence.
-    data.clear();
-    if (!renderer.read(data,"rows(false)\n")) return {};
-    return parseIndex(data,stop);
+    if (preview) paint(preview,100000,true);
+    if (!exchange(full,!preview)) return {};
+    ReadingIndex index = parseIndex(data,stop);
+    if (!preview && !index.pages.isEmpty() && !stop)
+        paint(select(index),index.pages.size(),false);
+    return index;
 }
 
 int ReadingIndex::pageFor(int offset) const
@@ -259,9 +279,15 @@ QVariantList ReadingIndex::search(const QString &term) const
     if (page > 0 && page <= pages.size())
         results << QVariantMap{{"label","Page "+needle},{"page",page}};
     for (int i=0; i<pages.size() && results.size()<100; ++i) {
-        const auto line = pages[i].simplified();
+        auto line = pages[i].simplified();
+        const auto length = line.size();
+        // A font or viewport change can split a phrase between two leaves.
+        // Return its starting page once, without joining different chapters.
+        if (length && i+1 < pages.size() &&
+            !std::binary_search(spinePages.cbegin(),spinePages.cend(),i+2))
+            line += ' ' + pages[i+1].simplified().left(needle.size());
         const auto at = line.indexOf(needle,0,Qt::CaseInsensitive);
-        if (at < 0) continue;
+        if (at < 0 || at >= length) continue;
         const auto start = std::max<qsizetype>(0,at-26);
         const int offset = readingText(QStringView(line).left(at)).size();
         results << QVariantMap{{"label",(start ? "…" : "") + line.mid(start,125)},{"page",i+1},

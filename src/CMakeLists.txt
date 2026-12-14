@@ -33,7 +33,7 @@ include(../resources/artwork.cmake)
 qt_add_executable(library main.cpp)
 target_sources(library PRIVATE FILE_SET CXX_MODULES FILES mcp.cppm)
 set_source_files_properties(main.cpp PROPERTIES CXX_SCAN_FOR_MODULES ON)
-qt_add_qml_module(library URI Library.App QML_FILES Main.qml ShelfHint.qml PopoverSurface.qml PopoverButton.qml ShelfPopover.qml PopoverFrame.qml ActionPopover.qml BookActions.qml BookSearch.qml Collections.qml CollectionPager.qml Bookshelf.qml NewBanner.qml WoodMaterial.qml WoodSurface.qml WoodButton.qml WindowEdges.qml ReaderWindow.qml ReaderControls.qml)
+qt_add_qml_module(library URI Library.App QML_FILES Main.qml ShelfHint.qml PopoverSurface.qml PopoverButton.qml ShelfPopover.qml PopoverFrame.qml ActionPopover.qml BookActions.qml BookSearch.qml Collections.qml CollectionPager.qml Bookshelf.qml NewBanner.qml WoodMaterial.qml WoodSurface.qml WoodButton.qml WindowEdges.qml ReaderWindow.qml ReaderControls.qml ReaderThemes.qml)
 target_link_libraries(library PRIVATE library_shelf library_core)
 set_target_properties(library PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PROJECT_BINARY_DIR}/bin"
