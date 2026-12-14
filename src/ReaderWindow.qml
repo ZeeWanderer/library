@@ -353,6 +353,7 @@ Window {
         property color stockTint: palettes.current.stock
         property color boardTint: palettes.current.board
         property color clothTint: palettes.current.cloth
+        property color bindingTint: palettes.current.lining
         property real columns: reader.columns
         property real progress: reader.amount
         property real direction: reader.side

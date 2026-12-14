@@ -17,6 +17,7 @@ layout(std140, binding = 0) uniform Params {
     vec4 stockTint;
     vec4 boardTint;
     vec4 clothTint;
+    vec4 bindingTint;
 } u;
 layout(binding = 1) uniform sampler2D currentMap;
 layout(binding = 2) uniform sampler2D nextMap;
@@ -30,14 +31,31 @@ float rounded(vec2 p, vec2 size, float r) {
     vec2 q = abs(p-size*0.5)-size*0.5+r;
     return min(max(q.x,q.y),0.0)+length(max(q,vec2(0.0)))-r;
 }
-float bindingDip(float spine) {
-    return (u.columns > 1.0 ? 3.6 : 7.5)*exp(-spine/9.0);
+float bindingDip(float spine, bool bottom) {
+    if (u.columns < 2.0) return 7.5*exp(-spine/9.0);
+    return (bottom ? 2.0 : 0.0) + 6.8*exp(-spine/8.0);
+}
+
+// The cloth rolls over the spine and recedes into the joints on either
+// side. Only the tail of the book exposes the lining under the paper.
+vec3 bookCloth(vec2 p, float spine, float y, bool bottom) {
+    float stitch = sin(p.x*2.7)*sin(p.y*2.6);
+    if (u.columns < 2.0)
+        return u.clothTint.rgb*(0.88+0.29*stitch-0.48*exp(-spine/10.0));
+    float crown = 1.0-smoothstep(0.0,21.0,spine);
+    float joint = 1.0-smoothstep(2.0,16.0,abs(spine-23.0));
+    float light = (0.86+0.53*crown-0.72*joint)*(1.0+0.28*stitch);
+    float seam = (bottom ? 5.7+2.3*smoothstep(25.0,37.0,spine) : 8.2)+2.8*crown-y;
+    vec3 cloth = u.clothTint.rgb*light*smoothstep(-0.6,3.6,seam);
+    if (!bottom) return cloth;
+    vec3 lining = u.bindingTint.rgb*(0.27+0.78*exp(-spine/6.0));
+    return mix(cloth,lining,smoothstep(0.0,1.3,-seam));
 }
 
 // Signed distances to the edges in the sheet's own coordinates. The same
 // cut follows the paper around the roll, even across the opposite page.
 vec2 sheetEdges(vec2 p, float h, float w, float insetY) {
-    float dip = u.columns > 1.0 ? (5.5-insetY+bindingDip(abs(p.x)*w))/w : 0.0;
+    float dip = u.columns > 1.0 ? (5.5-insetY+bindingDip(abs(p.x)*w,p.y>0.5*h))/w : 0.0;
     return vec2(max(-p.x,p.x-1.0),dip-min(p.y,h-p.y));
 }
 vec3 tone(vec3 c) {
@@ -132,19 +150,18 @@ void main() {
     vec2 inset = floor(vec2(25.0,5.5)*scale + 0.5)/scale;
     vec2 inner = size-2.0*inset;
     bool spread = u.columns > 1.0;
+    bool bottom = p.y > 0.5*size.y;
     float spine = abs(p.x-u.binding*size.x);
     float edge = rounded(p,size,8.0);
     float alpha = coverage(edge);
     vec3 board = u.boardTint.rgb*(1.0-0.42*exp(1.6*min(0.0,edge)));
-    if (spine < (spread ? 0.275 : 0.59)*size.x && y < 17.0) {
-        float stitch = sin(p.x*2.7)*sin(p.y*2.6);
-        board = u.clothTint.rgb*(0.88+0.29*stitch-0.48*exp(-spine/10.0));
-    }
+    if (spine < (spread ? 0.275 : 0.59)*size.x && y < 17.0)
+        board = bookCloth(p,spine,y,bottom);
     // A single page has a cut edge only opposite its bound side.
     float fore = spread ? x : size.x-spine;
     float stepX = clamp((fore-9.0)/3.2,0.0,5.0);
     float depth = floor(stepX);
-    float dist = min(fore-8.5,y-(11.0-depth*1.1+bindingDip(spine)));
+    float dist = min(fore-8.5,y-(11.0-depth*1.1+bindingDip(spine,bottom)));
     vec3 stack = u.stockTint.rgb*(0.89+depth*0.018-0.35*exp(-fract(stepX)*5.0));
     vec2 uv = (p-inset)/inner;
     float trough = foldShadow(spine);

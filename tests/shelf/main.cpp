@@ -1817,6 +1817,21 @@ private slots:
         QVERIFY(controls && document);
         const QRect cover = view->property("coverRect").toRect();
         QCOMPARE(view->mask().boundingRect(),cover);
+        // The gutter ends at the paper. The cloth is raised between two
+        // recessed joints, and only the bottom cut exposes the red lining.
+        const auto hinge = [&](int x, int y) {
+            const auto scale = view->property("paperScale").toReal();
+            const QPointF pos(cover.x()+cover.width()*0.5+x*scale,
+                              (y < 0 ? cover.bottom()+1 : cover.top())+y*scale);
+            return original.pixelColor((pos*original.devicePixelRatio()).toPoint());
+        };
+        for (int y : {3,-3}) {
+            QVERIFY(hinge(0,y).lightness() > hinge(-23,y).lightness());
+            QVERIFY(hinge(0,y).lightness() > hinge(23,y).lightness());
+        }
+        const auto lining = hinge(0,-11);
+        QVERIFY(lining.red() > lining.green()+30);
+        QVERIFY(hinge(0,6).green() > lining.green()+20);
         // Tapping a line a fifth of the way in toggles the chrome. A
         // deliberate drag from the same point still lifts the sheet.
         const QPoint line(cover.right()-cover.width()/5,cover.center().y());
@@ -1870,6 +1885,7 @@ private slots:
         view->setProperty("theme",2);
         QTest::qWait(90);
         const auto night = view->grabWindow();
+        QVERIFY(night.save("reader-night.png"));
         const QPoint board = (cover.topLeft()+QPoint(4,100))*night.devicePixelRatio();
         QVERIFY(qGray(night.pixel(board)) < qGray(original.pixel(board))/2);
         view->setProperty("theme",0);
