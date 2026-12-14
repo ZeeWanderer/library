@@ -156,10 +156,10 @@ Item {
         target: null
         onTranslationChanged: {
             if (!active) return
-            const delta = activeTranslation.x
-            const by = -Math.sign(delta)
+            const displacementX = activeTranslation.x
+            const by = -Math.sign(displacementX)
             if (by !== pager.direction) pager.prepare(by)
-            pager.displacement = pager.direction ? Math.max(-1, Math.min(1, delta / pager.width)) : 0
+            pager.displacement = pager.direction ? Math.max(-1, Math.min(1, displacementX / pager.width)) : 0
         }
         onActiveChanged: {
             if (!active && pager.direction) {

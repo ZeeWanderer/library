@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "booklookup.h"
 #include "covers.h"
 #include <QObject>
 #include <QFileSystemWatcher>
@@ -19,7 +20,9 @@ class Shelf final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool filtered READ filtered NOTIFY changed)
     Q_PROPERTY(qint64 version READ version NOTIFY changed)
+    Q_PROPERTY(BookLookup *lookup READ lookup CONSTANT)
 public:
+    BookLookup *lookup() { return &editor; }
     explicit Shelf(Covers *covers);
     QString selectedSection() const { return selected; }
     QString root() const { return folder; }
@@ -31,7 +34,7 @@ public:
     Q_INVOKABLE QVariantList entriesFor(const QString &section) const;
     Q_INVOKABLE void open(const QUrl &directory);
     Q_INVOKABLE void create(const QUrl &directory, const QString &name);
-    Q_INVOKABLE void add(const QList<QUrl> &files, const QString &section);
+    Q_INVOKABLE void add(const QList<QUrl> &files, const QString &section, bool checkIsbn = false);
     Q_INVOKABLE void launch(const QString &fileId);
     Q_INVOKABLE void filter(const QString &section, const QString &query);
     Q_INVOKABLE void anticipate(const QStringList &keys, int width) { covers->anticipate(keys,width); }
@@ -44,14 +47,16 @@ signals:
     void changed();
     void busyChanged();
     void edited();
+    void imported(QVariantMap entry, QString isbn);
     void problem(const QString &message);
 private:
     using Edit = std::function<void(Catalog &)>;
     void load(QString path, bool create, QList<QUrl> files = {}, QString section = {}, bool refresh = false,
-              Edit edit = {});
+              Edit edit = {}, bool checkIsbn = false);
     void patch(const QString &tool, QJsonObject arguments);
     void updateNewBooks(const QString &openedWork = {});
     Covers *covers;
+    BookLookup editor;
     QString folder, libraryId, selected, search;
     QList<Book> books;
     QSet<QString> newBooks;

@@ -144,6 +144,7 @@ QString Catalog::create(const QString &path)
     QString id;
     {
         Catalog fresh(stage.path(), true);
+        fresh.refreshInstructions();
         id = fresh.id();
     }
     if (!info.dir().rename(stage.path(), info.absoluteFilePath()))
@@ -307,7 +308,7 @@ QString Catalog::filePath(const QString &fileId) const
     return q.next() ? checkedFile(fileId, q.value(0).toString()) : QString{};
 }
 
-QString Catalog::importFile(const Import &request)
+QString Catalog::importFile(const Import &request, QString *isbn)
 {
     if (mode != Access::Desktop)
         fail("Only the desktop application can import books.");
@@ -350,6 +351,8 @@ QString Catalog::importFile(const Import &request)
     Publication book;
     if (format == "epub")
         book = readEpub(stage.fileName());
+    if (isbn)
+        *isbn = book.isbn;
     if (book.title.isEmpty())
         book.title = src.completeBaseName();
 
@@ -630,40 +633,111 @@ QList<Collection> Catalog::collections() const
     return result;
 }
 
+// Add the override table lazily. Existing v2 libraries, including read-only
+// MCP sessions, need no upgrade on open. work.cover_path stays the active art.
+bool Catalog::hasCoverChoices() const
+{
+    return query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cover_choice'").next();
+}
+
+QJsonObject Catalog::coverDetails(const QString &work) const
+{
+    if (hasCoverChoices()) {
+        auto choice = query("SELECT metadata FROM cover_choice WHERE work_id=?", {work});
+        if (choice.next())
+            return QJsonDocument::fromJson(choice.value(0).toByteArray()).object();
+    }
+    return {};
+}
+
+// Called with the publication lock and a checked revision inside the edit.
+// Never delete previously referenced data. A crash can leave a reusable,
+// unreferenced object, never a committed reference to a partially written file.
+void Catalog::writeCover(const QString &work, const CoverImage *image)
+{
+    checkIdentity();
+    if (!image) {
+        query("UPDATE work SET cover_path=(SELECT original_path FROM cover_choice WHERE work_id=?) WHERE id=?",
+              {work,work});
+        query("DELETE FROM cover_choice WHERE work_id=?", {work});
+        return;
+    }
+    const auto path = image->path();
+    const auto dir = makeDirectory(root, path.section('/',0,-2));
+    const auto target = root.absoluteFilePath(path);
+    const QFileInfo info(target);
+    if (info.isSymLink())
+        fail("Cannot replace a redirected cover.");
+    if (info.exists()) {
+        QFile existing(target);
+        if (!info.isFile() || info.size() != image->bytes().size() || !existing.open(QIODevice::ReadOnly)
+            || existing.read(CoverImage::maxBytes + 1) != image->bytes())
+            fail("The existing cover is damaged. It was left untouched.");
+    } else {
+        QTemporaryFile stage(dir + "/.cover-XXXXXX");
+        if (!stage.open() || stage.write(image->bytes()) != image->bytes().size() || !stage.flush())
+            fail("Cannot stage the cover. Check available space.");
+#ifdef Q_OS_UNIX
+        if (::fsync(stage.handle()) != 0)
+            fail("Cannot synchronize the cover.");
+#endif
+        stage.close();
+        if (!stage.rename(target))
+            fail("Could not publish the cover.");
+        stage.setAutoRemove(false);
+        syncDirectory(dir);
+        syncDirectory(root.filePath("attachments/covers"));
+    }
+    query("CREATE TABLE IF NOT EXISTS cover_choice (work_id TEXT PRIMARY KEY REFERENCES work,"
+          "original_path TEXT,metadata TEXT NOT NULL CHECK(json_type(metadata)='object')) STRICT");
+    query("INSERT INTO cover_choice SELECT id,cover_path,? FROM work WHERE id=? "
+          "ON CONFLICT(work_id) DO UPDATE SET metadata=excluded.metadata",
+          {QString::fromUtf8(QJsonDocument(image->details()).toJson(QJsonDocument::Compact)),work});
+    query("UPDATE work SET cover_path=? WHERE id=?", {path,work});
+}
+
 QList<Book> Catalog::books() const
 {
+    const bool choices = hasCoverChoices();
+    const QString extra = choices ? ",c.work_id,c.original_path " : ",NULL,NULL ";
+    const QString join = choices ? "LEFT JOIN cover_choice c ON c.work_id=w.id " : "";
     auto rows = query("SELECT w.id, e.id, f.id, w.title, w.author, s.name, f.path, "
                       "(SELECT locator FROM progress WHERE file_id=f.id AND source IN "
                       "('embedded','viewer','legacy-cfi') ORDER BY julianday(observed_at) DESC,source LIMIT 1),"
-                      "w.series,w.sequence,w.tags,coalesce(o.original_path,f.original_name),w.cover_path,w.revision,f.sha256 "
+                      "w.series,w.sequence,w.tags,coalesce(o.original_path,f.original_name),w.cover_path,w.revision,f.sha256 " + extra +
                       "FROM work w JOIN section s ON s.id=w.section_id JOIN edition e ON e.work_id=w.id "
-                      "JOIN book_file f ON f.edition_id=e.id LEFT JOIN file_origin o ON o.file_id=f.id "
+                      "JOIN book_file f ON f.edition_id=e.id LEFT JOIN file_origin o ON o.file_id=f.id " + join +
                       "ORDER BY s.name_key='books' DESC,s.position NULLS LAST,s.name_key,"
                       "w.position NULLS LAST,w.title COLLATE NOCASE,"
                       "w.id,(f.id=w.preferred_file) DESC,f.id");
     QList<Book> out;
     while (rows.next()) {
         auto col = [&](int i) { return rows.value(i).toString(); };
-        QString art;
-        const auto relative = col(12);
-        if (relative.startsWith("attachments/covers/") && QDir::cleanPath(relative) == relative) {
-            QFileInfo info(root.absoluteFilePath(relative));
-            if (info.isFile() && info.canonicalFilePath() == info.absoluteFilePath())
-                art = info.absoluteFilePath();
-        }
         const auto path = checkedFile(col(2),col(6));
-        QString key;
-        if (!art.isEmpty() || path.endsWith(".epub")) {
+        const auto artwork = [&](const QString &relative) -> QPair<QString,QString> {
+            QString art;
+            if (relative.startsWith("attachments/covers/") && QDir::cleanPath(relative) == relative) {
+                QFileInfo info(root.absoluteFilePath(relative));
+                if (info.isFile() && info.canonicalFilePath() == info.absoluteFilePath())
+                    art = info.absoluteFilePath();
+            }
+            if (art.isEmpty() && !path.endsWith(".epub"))
+                return {};
             const QFileInfo source(art.isEmpty() ? path : art);
-            // Managed covers are content-addressed. Calibre may rewrite a
-            // book after import, so also invalidate on a file stamp change.
+            // Calibre can rewrite an EPUB after import.
             auto identity = art.isEmpty() ? rows.value(14).toByteArray() : relative.toUtf8();
             identity += ':' + QByteArray::number(source.size()) + ':'
                         + QByteArray::number(source.lastModified(QTimeZone::UTC).toMSecsSinceEpoch());
-            key = QString::fromLatin1(sha(identity).toHex());
-        }
+            return {art,QString::fromLatin1(sha(identity).toHex())};
+        };
+        const bool custom = !rows.isNull(15);
+        auto active = artwork(col(12));
+        const auto original = custom ? artwork(col(16)) : active;
+        if (custom && active.first.isEmpty())
+            active = original;
         out.append({col(0),col(1),col(2),col(3),col(4),col(5),path,col(7),
-                    col(8),col(9),col(10),col(11),art,rows.value(13).toLongLong(),key});
+                    col(8),col(9),col(10),col(11),active.first,rows.value(13).toLongLong(),
+                    active.second,custom,original.first,original.second});
     }
     return out;
 }

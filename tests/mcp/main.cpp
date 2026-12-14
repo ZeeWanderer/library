@@ -1,7 +1,11 @@
 #include "catalog.h"
+#include "booksources.h"
 #include "../epub_fixture.h"
 
 #include <QJsonArray>
+#include <QImage>
+#include <QBuffer>
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -70,6 +74,94 @@ public:
 class McpTest final : public QObject {
     Q_OBJECT
 private slots:
+    void sources()
+    {
+        const auto missing = BookSources::parse("editions",
+            {{"size",1},{"entries",Array{Object{{"key","/books/OL81M"},{"title","No ISBN"}}}}},0);
+        QCOMPARE(missing["items"][0]["edition"],"OL81M");
+        QVERIFY(!missing["items"][0].toObject().contains("isbn"));
+        const auto crossref = BookSources::parse("crossref",Object{{"message",
+            Object{{"total-results",8},{"items",Array{Object{{"title",Array{"Example"}},
+                {"published",Object{{"date-parts",Array{Array{2024,3}}}}}}}}}}},0);
+        QCOMPARE(crossref["items"][0]["published"],"2024-03");
+        QCOMPARE(crossref["next_offset"],6);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,BookSources::search("editions","../outside"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,CoverImage::decode("not an image","file"));
+    }
+
+    void artwork()
+    {
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("art.library");
+        const auto library = Catalog::create(root);
+        Catalog catalog(root);
+        const auto path = tmp.filePath("one.epub");
+        QImage art(600,800,QImage::Format_RGB32);
+        art.fill(Qt::blue);
+        QBuffer data;
+        QVERIFY(data.open(QIODevice::WriteOnly));
+        QVERIFY(art.save(&data,"PNG"));
+        writeBook(path,data.data(),false,"<dc:identifier>urn:isbn:0-306-40615-2</dc:identifier>");
+        const auto file = catalog.importFile({path,"Fiction"});
+        const auto book = catalog.books().first();
+        const Object details{{"work_id",book.workId},{"include_quality",true}};
+        Session server(root);
+        auto result = server.call("inspect_book",details);
+        const auto quality = result["files"][0]["quality"].toObject();
+        QCOMPARE(result["files"][0]["import_order"].toInt(),1);
+        QCOMPARE(quality["epub"]["isbn"],"9780306406157");
+        QVERIFY(quality["matches_import"].toBool());
+        QCOMPARE(quality["epub"]["images"].toInt(),1);
+        QCOMPARE(quality["epub"]["declared_cover_bytes"].toInt(),data.size());
+        const auto hash = QString::fromLatin1(QCryptographicHash::hash(data.data(),QCryptographicHash::Sha256).toHex());
+        const auto dir = root + "/cache/cover-candidates/";
+        QVERIFY(QDir().mkpath(dir));
+        const Object local{{"candidate_sha256",hash}};
+        QFile candidate(dir + hash);
+        QVERIFY(candidate.open(QIODevice::WriteOnly));
+        QCOMPARE(candidate.write(data.data()),data.size());
+        candidate.close();
+        QCOMPARE(server.call("preview_cover",local)["sha256"],hash);
+        QVERIFY(candidate.rename(dir + QString(64,'0')));
+        server.call("preview_cover",{{"candidate_sha256",QString(64,'0')}},true);
+        QVERIFY(candidate.link(dir + hash));
+        server.call("preview_cover",local,true);
+        server.call("preview_cover",{{"candidate_sha256",QString(64,'.')}},true);
+        server.call("preview_cover",{{"candidate_sha256",hash},{"cover_id",1}},true);
+        const Object options{{"work_id",book.workId},{"file_id",file},{"max_edge",400}};
+        const auto preview = server.rpc("tools/call",{{"name","preview_cover"},{"arguments",options}})["result"].toObject();
+        QCOMPARE(preview["content"][1]["type"],"image");
+        QCOMPARE(preview["structuredContent"]["height"],400);
+        const auto key = preview["structuredContent"]["sha256"];
+        Object args{{"library_id",library},{"work_id",book.workId},{"expected_revision",book.revision},
+                    {"patch",Object{{"cover",key},{"title","New title"}}}};
+        auto proposed = server.call("update_metadata",args);
+        QCOMPARE(proposed["file_changes"][0]["sha256"],key);
+        QVERIFY(!catalog.books().first().customCover);
+        args["preview_token"] = proposed["preview_token"];
+        args["request_id"] = "cover-apply";
+        Session other(root);
+        other.call("update_metadata",args,true);
+        const auto saved = server.call("update_metadata",args);
+        QCOMPARE(other.call("update_metadata",args),saved);
+        auto updated = catalog.books().first();
+        QVERIFY(updated.customCover);
+        QVERIFY(QFileInfo::exists(updated.coverPath));
+        QCOMPARE(updated.title,"New title");
+        QCOMPARE(updated.revision,book.revision+1);
+        QCOMPARE(updated.originalCoverKey,book.coverKey);
+        result = server.call("inspect_book",details);
+        QCOMPARE(result["custom_cover"].toObject()["sha256"],key);
+        QCOMPARE(result["files"][0]["quality"],quality);
+        server.call("preview_cover",{{"work_id",book.workId},{"file_id","wrong"}},true);
+        const Object reset{{"library_id",library},{"work_id",book.workId},{"expected_revision",updated.revision},
+                           {"patch",Object{{"cover","reset"}}}};
+        server.call("update_metadata",server.preview("update_metadata",reset));
+        QVERIFY(!catalog.books().first().customCover);
+        QCOMPARE(catalog.books().first().coverKey,book.coverKey);
+        QVERIFY(QFileInfo::exists(updated.coverPath));
+    }
+
     void projections()
     {
         QTemporaryDir tmp;
@@ -82,6 +174,8 @@ private slots:
             catalog.importFile({path,QString::fromLatin1(name) == "West.epub" ? "West" : "East"});
         }
         Session reader(root,true);
+        const auto recent = reader.call("search_library",{{"order","recent"},{"limit",1}});
+        QCOMPARE(recent["items"][0]["collection"].toString(),"West");
         const auto page = reader.call("search_library",{{"fields",Array{}},{"limit",2}});
         QCOMPARE(page["total"].toInt(),3);
         QCOMPARE(page["next_offset"].toInt(),2);
@@ -140,13 +234,13 @@ private slots:
         const auto generation = catalog.generation();
         {
             Session ro(root,true);
-            QCOMPARE(ro.rpc("tools/list").value("result")["tools"].toArray().size(),4);
+            QCOMPARE(ro.rpc("tools/list").value("result")["tools"].toArray().size(),6);
             ro.call("update_metadata",{},true);
             ro.call("manage_collections",{{"patch",Object{{"name","Bad"}}}},true);
             QVERIFY(!ro.call("inspect_book",details)["files"].toArray().first().toObject().contains("progress"));
         }
         Session a(root);
-        QCOMPARE(a.rpc("tools/list").value("result")["tools"].toArray().size(),7);
+        QCOMPARE(a.rpc("tools/list").value("result")["tools"].toArray().size(),9);
         QCOMPARE(a.call("search_library",{{"query","СОНЦЕ"}})["total"].toInt(),1);
         a.call("search_library",{{"limit",0}},true);
         const auto create = a.preview("manage_collections",{{"library_id",library},{"expected_revision",generation},

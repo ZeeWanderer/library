@@ -27,6 +27,45 @@ class ShelfTest final : public QObject {
 public:
     QString qml;
 private slots:
+    void importLookupPrivacy()
+    {
+        QTemporaryDir temp;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
+        const auto root = temp.filePath("test.library");
+        Catalog::create(root);
+        Covers covers;
+        Shelf shelf(&covers);
+        shelf.open(QUrl::fromLocalFile(root));
+        QTRY_VERIFY(!shelf.busy());
+        QSignalSpy imports(&shelf, &Shelf::imported);
+        const QByteArray isbn = "<dc:identifier>urn:isbn:9780441478125</dc:identifier>";
+        int number = 0;
+        const auto book = [&](const QByteArray &ids) {
+            const auto path = temp.filePath(QString::number(++number) + ".epub");
+            writeBook(path, QByteArray::number(number), false, ids);
+            return QUrl::fromLocalFile(path);
+        };
+        shelf.add({book(isbn)}, "Books");
+        QTRY_VERIFY(!shelf.busy());
+        shelf.add({book(isbn), book(isbn)}, "Books", true);
+        QTRY_VERIFY(!shelf.busy());
+        shelf.add({book("<dc:identifier>9780441478126</dc:identifier>")}, "Books", true);
+        QTRY_VERIFY(!shelf.busy());
+        shelf.add({book(isbn + "<dc:identifier>9780306406157</dc:identifier>")}, "Books", true);
+        QTRY_VERIFY(!shelf.busy());
+        shelf.add({book("<dc:identifier>0306406152</dc:identifier>")}, "Books", true);
+        QTRY_VERIFY(!shelf.busy());
+        shelf.add({book("<dc:identifier scheme=\"Local\">9780306406157</dc:identifier>")}, "Books", true);
+        QTRY_VERIFY(!shelf.busy());
+        QCOMPARE(shelf.entries().size(), 7);
+        QVERIFY(imports.isEmpty());
+        shelf.add({book(isbn)}, "Books", true);
+        QTRY_VERIFY(!shelf.busy());
+        QCOMPARE(imports.size(), 1);
+        QCOMPARE(imports.first().at(1).toString(), "9780441478125");
+    }
+
     void artwork()
     {
         // Check the resources linked into the target, including images only
@@ -1007,6 +1046,25 @@ private:
         checkTab();
         QVERIFY(title->hasActiveFocus());
         QVERIFY(window->grabWindow().save("details.png"));
+        QTemporaryDir picks;
+        QImage jacket(240, 350, QImage::Format_RGB32);
+        jacket.fill(QColor("#153957"));
+        const auto path = picks.filePath("jacket.png");
+        QVERIFY(jacket.save(path));
+        shelf.lookup()->local(QUrl::fromLocalFile(path));
+        QTRY_VERIFY(!shelf.lookup()->busy());
+        QVERIFY(!shelf.lookup()->selected().key().isEmpty());
+        QVERIFY(QFile::remove(path));
+        auto *findOnline = window->findChild<QQuickItem *>("findBook");
+        auto *finder = window->findChild<QObject *>("bookSearch");
+        QVERIFY(findOnline && finder);
+        click(findOnline);
+        QTRY_VERIFY(finder->property("opened").toBool());
+        QVERIFY(!finder->property("searched").toBool());
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!finder->property("visible").toBool());
+        QVERIFY(editor->property("opened").toBool());
+        QVERIFY(window->grabWindow().save("details-custom.png"));
         auto *save = window->findChild<QQuickItem *>("saveDetails");
         QVERIFY(save);
         title->setProperty("text","  ");
@@ -1016,6 +1074,7 @@ private:
         click(save);
         QTRY_VERIFY(!shelf.busy());
         QCOMPARE(shelf.entries().first().toMap()["title"],"A new title");
+        QVERIFY(shelf.entries().first().toMap()["customCover"].toBool());
 
         // iBooks allows a half-second hold even outside Edit. A short
         // horizontal gesture still turns the page (tested in checkNavigation).

@@ -19,11 +19,19 @@ model {
     }
     server = component 'Local stdio MCP' {
       metadata { source 'src/mcp.cppm' tests 'tests/mcp' }
-      description 'The same executable runs without a display using --mcp [--read-only] [root]. Bind to one managed library. Four read tools in read-only mode, seven tools with editing enabled.'
+      description 'The same executable runs without a display using --mcp [--read-only] [root]. Bind to one managed library. Six read tools in read-only mode, nine tools with editing enabled.'
     }
     curation = component 'Catalog queries and guarded edits' {
       metadata { source 'src/curation.cpp' tests 'tests/mcp' }
-      description 'Page through work summaries in shelf order, select fields, inspect up to ten works in one transaction, manage collections, edit metadata, list watches, update releases and reconcile holdings. A preview binds the explicit intent, current revision and affected records. Confirm with a request ID. Store a digest and compact result to handle retries.'
+      description 'Page through works by shelf or recent import, inspect editions, file hashes and EPUB inventory, manage collections, edit metadata and artwork, list watches, update releases and reconcile holdings. A preview binds the explicit intent, current revision and affected records. Confirm with a request ID. Store a digest and compact result to handle retries.'
+    }
+    lookup = component 'Book search and cover review' {
+      metadata { source 'src/booksources.cpp' artwork 'src/coverimage.cpp' editor 'src/booklookup.cpp' panel 'src/BookSearch.qml' }
+      description 'Query Open Library for works, editions and jacket IDs or Crossref for publication data. Limit network and image sizes. Keep a reviewed image in memory until saved. The desktop ignores late responses after dismissal.'
+    }
+    guidance = component 'Library guidance' {
+      metadata { source 'src/librarian.cpp' defaults 'resources/librarian/defaults.json' }
+      description 'Seed AGENTS.md and Apollo under the library root. On refresh compare the guide and each stock record to their prior digests. Preserve custom guidance, additions and deletions of individual records.'
     }
     window = component 'Wooden toolbar and desktop popovers' {
       metadata { source 'src/Main.qml' controls 'src/WoodButton.qml' hints 'src/ShelfHint.qml' surface 'src/PopoverSurface.qml' buttons 'src/PopoverButton.qml' popover 'src/ShelfPopover.qml' listFrame 'src/PopoverFrame.qml' menus 'src/ActionPopover.qml' collections 'src/Collections.qml' actions 'src/BookActions.qml' material 'src/WoodMaterial.qml' surfaceShader 'src/WoodSurface.qml' resize 'src/WindowEdges.qml' tests 'tests/shelf' }
@@ -71,6 +79,10 @@ model {
     install -> app 'Starts the installed executable'
     server -> settings 'Uses lastLibrary only when no root is specified'
     server -> curation 'Dispatches typed tool calls and returns structured results over standard output'
+    window -> lookup 'Review a local file or a requested search. Single EPUB imports can opt into a lookup by unambiguous ISBN.'
+    curation -> lookup 'Request sources and stage cover bytes by SHA-256. Resampling is optional.'
+    core -> guidance 'Refresh on creation, desktop open or explicit --refresh-instructions'
+    core -> files 'Save independent cover images by digest and retain the original source for reset'
     curation -> core 'Rechecks identity and revisions and commits the edit, generation and receipt in one SQLite transaction'
     db -> shelf 'File changes trigger a generation check and refresh. Selection follows collection ID across renames.'
     app -> window 'Loads the compiled QML module with Vulkan preferred'

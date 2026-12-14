@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs as Dialogs
 
 Item {
     id: actions
@@ -13,7 +14,7 @@ Item {
     readonly property var ids: Object.keys(chosen)
     readonly property int count: ids.length
     readonly property alias menu: context
-    readonly property bool blocked: context.visible || editor.visible
+    readonly property bool blocked: context.visible || editor.visible || finder.visible || files.visible
     readonly property string commonSection: {
         if (!count) return ""
         const name = chosen[ids[0]].section
@@ -60,6 +61,10 @@ Item {
         context.open()
     }
     function edit(entry: var) {
+        shelf.lookup.clear()
+        editor.cover = ""
+        editor.picture = ""
+        editor.saving = false
         subject = entry
         titleField.text = entry.title
         author.text = entry.author
@@ -106,6 +111,36 @@ Item {
             }
         }
     }
+    Dialogs.FileDialog {
+        id: files
+        title: "Choose cover"
+        nameFilters: ["Cover images (*.jpg *.jpeg *.png *.JPG *.JPEG *.PNG)"]
+        onAccepted: actions.shelf.lookup.local(selectedFile)
+    }
+    Connections {
+        target: actions.shelf.lookup
+        function onArtwork(key: string, thumbnail: string, local: bool) {
+            if (editor.visible && local) editor.selectCover(key,thumbnail)
+        }
+    }
+    Connections {
+        target: actions.shelf
+        function onImported(entry: var, isbn: string) {
+            actions.edit(entry)
+            finder.begin(isbn,true)
+        }
+        function onEdited() { if (editor.saving) editor.close() }
+        function onProblem() { editor.saving = false }
+    }
+    BookSearch {
+        id: finder
+        lookup: actions.shelf.lookup
+        onTakeDetails: (name, writer) => {
+            titleField.text = name
+            if (writer) author.text = writer
+        }
+        onTakeCover: (key, image) => editor.selectCover(key,image)
+    }
     Dialog {
         id: editor
         objectName: "bookEditor"
@@ -113,12 +148,25 @@ Item {
         anchors.centerIn: parent
         title: "Edit book details"
         focus: true
-        width: 530
-        height: 334
+        width: 566
+        height: 366
         padding: 18
         header: null
         footer: null
+        property string cover
+        property string picture
+        property bool saving: false
         readonly property bool valid: !!titleField.text.trim() && !actions.shelf.busy
+                                      && !actions.shelf.lookup.busy && !saving
+        function selectCover(key: string, image: string) {
+            cover = key
+            picture = image
+        }
+        onClosed: {
+            saving = false
+            actions.shelf.lookup.clear()
+            picture = ""
+        }
         background: PopoverSurface {}
         Overlay.modal: Rectangle { color: "#482d180a" }
         component Field: TextField {
@@ -135,7 +183,7 @@ Item {
             selectedTextColor: "#fffaf2"
             selectionColor: "#905537"
             Accessible.name: caption
-            onAccepted: if (editor.valid) editor.accept()
+            onAccepted: if (editor.valid) editor.save()
             background: Rectangle {
                 radius: 5; color: "#fffdfa"
                 border.color: "#c3af98"
@@ -161,14 +209,17 @@ Item {
                 y: 40; width: 142; height: 194
                 Image {
                     id: preview
-                    anchors { fill: parent; margins: 10; bottomMargin: 32 }
-                    source: editor.visible && actions.subject?.coverKey
-                            ? "image://covers/" + actions.subject.coverKey + "-" + Math.min(600, Math.ceil(width * Screen.devicePixelRatio)) : ""
+                    anchors { fill: parent; margins: 7; bottomMargin: 41 }
+                    readonly property string key: (editor.cover === "reset" ? actions.subject?.originalCoverKey
+                                                                           : actions.subject?.coverKey) || ""
+                    source: editor.visible ? editor.picture || (key
+                            ? "image://covers/" + key + "-" + Math.min(600, Math.ceil(width * Screen.devicePixelRatio)) : "") : ""
+                    cache: !editor.picture
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
                 }
                 Rectangle {
-                    visible: preview.status === Image.Null || preview.status === Image.Error
+                    visible: preview.status === Image.Null || preview.status === Image.Error || preview.sourceSize.width === 1
                     anchors.centerIn: preview
                     width: 98; height: 142; radius: 2; color: "#835235"
                     border.color: "#5b3114"
@@ -185,15 +236,13 @@ Item {
                         color: "#fff2d5"
                     }
                 }
-                Text {
-                    anchors { bottom: parent.bottom; bottomMargin: 9; horizontalCenter: parent.horizontalCenter }
-                    width: parent.width - 16
-                    horizontalAlignment: Text.AlignHCenter
-                    text: actions.subject?.section || ""
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font { family: "serif"; pixelSize: 14 }
-                    color: "#774c2a"
+                PopoverButton {
+                    objectName: "chooseCover"
+                    anchors { bottom: parent.bottom; bottomMargin: 5; horizontalCenter: parent.horizontalCenter }
+                    width: parent.width - 10; height: 32
+                    text: "Choose cover…"
+                    enabled: !actions.shelf.lookup.busy && !editor.saving
+                    onClicked: files.open()
                 }
             }
             Column {
@@ -208,12 +257,43 @@ Item {
                     Field { id: sequence; width: 90; caption: "Number"; maximumLength: 64 }
                 }
             }
+            PopoverButton {
+                objectName: "findBook"
+                y: 243; width: 142; height: 34
+                text: "Find online…"
+                enabled: !editor.saving && !actions.shelf.lookup.busy
+                onClicked: finder.begin((titleField.text + " " + author.text).trim(),false)
+            }
+            Text {
+                x: 160; y: 243; height: 34
+                width: parent.width - x - (reset.visible ? 143 : 0)
+                verticalAlignment: Text.AlignVCenter
+                text: actions.shelf.lookup.error || ("Collection · " + (actions.subject?.section || ""))
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: actions.shelf.lookup.error ? "#9e3722" : "#774c2a"
+                font { family: "serif"; pixelSize: 15 }
+            }
+            PopoverButton {
+                id: reset
+                objectName: "resetCover"
+                anchors.right: parent.right
+                y: 243; width: 135; height: 34
+                visible: !!editor.cover || !!actions.subject?.customCover
+                enabled: !editor.saving && !actions.shelf.lookup.busy
+                text: editor.cover ? "Undo cover" : "Restore cover"
+                onClicked: {
+                    actions.shelf.lookup.clear()
+                    editor.selectCover(editor.cover ? "" : "reset","")
+                }
+            }
             Row {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 spacing: 16
                 PopoverButton {
                     width: (parent.width - 16) / 2
                     text: "Cancel"
+                    enabled: !editor.saving
                     onClicked: editor.reject()
                 }
                 PopoverButton {
@@ -221,18 +301,20 @@ Item {
                     width: (parent.width - 16) / 2
                     text: "Save"
                     enabled: editor.valid
-                    onClicked: editor.accept()
+                    onClicked: editor.save()
                 }
             }
         }
-        onAccepted: {
+        function save() {
             const fields = { title: titleField.text.trim(), author: author.text.trim(),
                              series: series.text.trim(), sequence: sequence.text.trim() }
             const patch = {}
             for (const key in fields)
                 if (fields[key] !== actions.subject[key]) patch[key] = fields[key]
-            if (Object.keys(patch).length)
-                actions.shelf.editBook(actions.subject.workId, actions.subject.revision, patch)
+            if (cover) patch.cover = cover
+            if (!Object.keys(patch).length) { close(); return }
+            saving = true
+            actions.shelf.editBook(actions.subject.workId, actions.subject.revision, patch)
         }
     }
 }

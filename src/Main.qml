@@ -32,6 +32,7 @@ ApplicationWindow {
         id: display
         category: "shelf"
         property string wood: "apple"
+        property bool matchSingleEpub: false
         // Use the old eighth-scale settings only as defaults on upgrade.
         property real bookPercent: 100 + 12.5 * Number(value("zoomStep", 0))
         property real interfacePercent: 100 + 12.5 * Number(value("interfaceStep", 0))
@@ -649,11 +650,30 @@ ApplicationWindow {
     Prompt {
         id: sectionDialog
         title: "Add to collection"
-        NameField { id: sectionName; placeholderText: "Collection name" }
+        Column {
+            spacing: 8
+            NameField { id: sectionName; placeholderText: "Collection name"; width: parent.width }
+            width: isbnLookup.visible ? 370 : 290
+            CheckBox {
+                id: isbnLookup
+                visible: addFiles.selectedFiles.length === 1 && /\.epub$/i.test(String(addFiles.selectedFiles[0]))
+                checked: display.matchSingleEpub
+                focusPolicy: Qt.ClickFocus
+                text: "Look up single EPUBs by ISBN on import"
+            }
+            Text {
+                visible: isbnLookup.visible
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: "Only the ISBN goes to Open Library. This choice is remembered. You review matches before saving."
+                color: "#774c2a"
+            }
+        }
         onAccepted: {
             win.closeSearch()
             shelves.home()
-            win.shelf.add(addFiles.selectedFiles, sectionName.text)
+            if (addFiles.selectedFiles.length === 1 && /\.epub$/i.test(String(addFiles.selectedFiles[0]))) display.matchSingleEpub = isbnLookup.checked
+            win.shelf.add(addFiles.selectedFiles, sectionName.text, display.matchSingleEpub)
         }
     }
     Prompt {

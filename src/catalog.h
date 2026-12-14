@@ -7,6 +7,7 @@
 #include <QVariant>
 #include <functional>
 #include <optional>
+#include "coverimage.h"
 
 struct Import {
     QString source;
@@ -23,6 +24,8 @@ struct Book {
     QString series, sequence, tags, originalPath, coverPath;
     qint64 revision = 0;
     QString coverKey;
+    bool customCover = false;
+    QString originalCoverPath, originalCoverKey;
 };
 
 struct Collection { QString id, name; qint64 revision; };
@@ -44,7 +47,8 @@ public:
     Q_DISABLE_COPY_MOVE(Catalog)
 
     QString id() const { return libraryId; }
-    QString importFile(const Import &request);
+    void refreshInstructions() const;
+    QString importFile(const Import &request, QString *isbn = nullptr);
     void moveWorks(const QStringList &works, const QString &destination, qint64 expectedGeneration);
     void reorderWork(const QString &work, const QString &target, qint64 expectedGeneration);
     void shiftCollection(const QString &name, int offset, qint64 expectedGeneration);
@@ -53,6 +57,9 @@ public:
 
 private:
     friend class Curation;
+    bool hasCoverChoices() const;
+    QJsonObject coverDetails(const QString &work) const;
+    void writeCover(const QString &work, const CoverImage *image);
     void editShelf(qint64 expectedGeneration, const std::function<bool()> &edit);
     void recordAcquisition(const QString &release, qint64 revision, const QString &file);
     struct Connection {

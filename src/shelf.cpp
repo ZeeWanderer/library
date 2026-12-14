@@ -77,7 +77,8 @@ QVariantList Shelf::entriesFor(const QString &section) const
         if (!show) continue;
         result.append(QVariantMap{{"title",book.title},{"author",book.author},{"fileId",book.fileId},
                                   {"workId",book.workId},{"revision",book.revision},{"section",book.section},
-                                  {"coverKey",book.coverKey},
+                                  {"coverKey",book.coverKey},{"customCover",book.customCover},
+                                  {"originalCoverKey",book.originalCoverKey},
                                   {"series",book.series},{"sequence",book.sequence},
                                   {"available",!book.path.isEmpty()},{"isNew",newBooks.contains(book.workId)}});
     }
@@ -119,17 +120,19 @@ void Shelf::create(const QUrl &directory, const QString &name)
     load(QDir(directory.toLocalFile()).filePath(leaf), true);
 }
 
-void Shelf::add(const QList<QUrl> &files, const QString &section)
+void Shelf::add(const QList<QUrl> &files, const QString &section, bool checkIsbn)
 {
     if (!folder.isEmpty() && !files.isEmpty())
-        load(folder, false, files, section);
+        load(folder, false, files, section, false, {}, checkIsbn && files.size() == 1);
 }
 
 void Shelf::patch(const QString &tool, QJsonObject arguments)
 {
     arguments["library_id"] = libraryId;
-    load(folder, false, {}, {}, false, [path = folder, tool, arguments](Catalog &) mutable {
+    const auto art = editor.selected();
+    load(folder, false, {}, {}, false, [path = folder, tool, arguments, art](Catalog &) mutable {
         Curation client(path, false);
+        client.stage(art);
         const auto preview = client.call(tool, arguments);
         arguments["preview_token"] = preview["preview_token"];
         arguments["request_id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -197,7 +200,7 @@ void Shelf::editBook(const QString &work, qint64 revision, const QVariantMap &ch
                               {"patch",QJsonObject::fromVariantMap(changes)}});
 }
 
-void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, bool refresh, Edit edit)
+void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, bool refresh, Edit edit, bool checkIsbn)
 {
     if (loading)
         return;
@@ -211,6 +214,7 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
     struct Result {
         QString id;
         QString imported;
+        QString isbn;
         std::optional<Catalog::Snapshot> snapshot;
         QStringList errors;
     };
@@ -265,6 +269,16 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
             emit changed();
             if (editing)
                 emit edited();
+            if (!result.isbn.isEmpty() && !result.imported.isEmpty()) {
+                const auto visible = entries();
+                for (const auto &row : visible) {
+                    const auto entry = row.toMap();
+                    if (entry["fileId"] == result.imported) {
+                        emit imported(entry,result.isbn);
+                        break;
+                    }
+                }
+            }
         }
         if (!result.errors.isEmpty())
             emit problem(result.errors.join('\n'));
@@ -275,13 +289,18 @@ void Shelf::load(QString path, bool create, QList<QUrl> files, QString section, 
             if (create)
                 Catalog::create(path);
             Catalog catalog(path, refresh ? Catalog::Access::ReadOnly : Catalog::Access::Desktop, expected);
+            if (!refresh && !edit && files.isEmpty() && !create) {
+                // A read-only folder must still open for browsing.
+                try { catalog.refreshInstructions(); }
+                catch (const std::exception &error) { qWarning("%s",error.what()); }
+            }
             if (edit)
                 edit(catalog);
             // Each import goes to the front. Reverse the batch to preserve
             // the file picker's order, including after partial failures.
             for (auto it = files.crbegin(); it != files.crend(); ++it) {
                 try {
-                    result.imported = catalog.importFile({it->toLocalFile(), section});
+                    result.imported = catalog.importFile({it->toLocalFile(), section},checkIsbn ? &result.isbn : nullptr);
                 } catch (const std::exception &e) {
                     result.errors.prepend(it->fileName() + " — " + QString::fromUtf8(e.what()));
                 }

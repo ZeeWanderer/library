@@ -8,6 +8,16 @@ import library.mcp;
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && QByteArrayView(argv[1]) == "--refresh-instructions") {
+        QCoreApplication app(argc, argv);
+        try {
+            Catalog(app.arguments().at(2),Catalog::Access::ReadOnly).refreshInstructions();
+            return 0;
+        } catch (const std::exception &e) {
+            qCritical("%s",e.what());
+            return 1;
+        }
+    }
     if (argc > 1 && QByteArrayView(argv[1]) == "--mcp") {
         QCoreApplication app(argc, argv);
         app.setOrganizationName("library");

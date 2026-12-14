@@ -1,6 +1,8 @@
 #include "curation.h"
+#include "booksources.h"
 #include <QCryptographicHash>
 #include <QDate>
+#include <QFile>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSqlRecord>
@@ -8,6 +10,8 @@
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
+
+import library.epub;
 
 namespace {
 using Object = QJsonObject;
@@ -141,8 +145,9 @@ static Array toolSchemas(bool readOnly)
                          Array required = {}, bool edits = false) {
         if (edits)
             description += " Preview edits, then repeat with preview_token and a fresh request_id. Retry unchanged.";
+        const bool online = name == "search_book_sources" || name == "preview_cover";
         list.append(Object{{"name",name},{"description",description},{"inputSchema",object(fields,required)},
-                           {"annotations",Object{{"readOnlyHint",!edits},{"openWorldHint",false},
+                           {"annotations",Object{{"readOnlyHint",!edits},{"openWorldHint",online},
                                                 {"destructiveHint",edits},{"idempotentHint",true}}}});
     };
     const auto id = string(96);
@@ -153,14 +158,26 @@ static Array toolSchemas(bool readOnly)
     const Array fields{"author","collection","series","sequence","tags","needs_review","position",
                        "section_id","release_watch","preferred_file"};
     add("search_library","Search titles, authors, collections, series, tags and paths. Returns 25 summaries by default. "
-        "Set fields for exact columns in addition to work_id, revision and title. Use [] for just those three.",
+        "Set fields for columns beyond work_id, revision and title. Use [] for just those three. "
+        "Order recent ranks by latest import receipt, including added formats.",
         combined(page,{{"section_id",id},{"tag",string()},{"needs_review",boolean()},
+                       {"order",Object{{"type","string"},{"enum",Array{"shelf","recent"}}}},
                        {"fields",Object{{"type","array"},{"maxItems",fields.size()},
                                         {"items",Object{{"type","string"},{"enum",fields}}}}}}));
-    add("inspect_book","Inspect files and editions by work_id or pass work_ids for up to 10 works in order. "
+    add("inspect_book","Inspect work_id or up to 10 work_ids in order. include_quality checks file digests, import order, EPUB ISBN and image sizes. "
         "Notes, progress and imported metadata are opt-in.",
         {{"work_id",id},{"work_ids",Object{{"type","array"},{"minItems",1},{"maxItems",10},{"items",id}}},
-         {"include_notes",boolean()},{"include_progress",boolean()},{"include_origin",boolean()}});
+         {"include_notes",boolean()},{"include_progress",boolean()},{"include_origin",boolean()},{"include_quality",boolean()}});
+    add("search_book_sources","Send only query to one public catalog. Use openlibrary for ISBN or title and author, "
+        "editions for an OL…W work ID, crossref for publisher dates and DOIs. Verify editions and dates before edits.",
+        {{"provider",Object{{"type","string"},{"enum",Array{"openlibrary","editions","crossref"}}}},
+         {"query",string()},{"offset",number(9990)}},{"provider","query"});
+    add("preview_cover","Show current art by work_id, an embedded EPUB cover by work_id and file_id, or download an Open Library "
+        "cover_id. For a local JPEG/PNG place a copy at cache/cover-candidates/<sha256> and pass candidate_sha256. "
+        "Optional max_edge or jpeg_quality stages a JPEG (defaults 8192, 85). Only the last preview is staged. "
+        "Use its sha256 in update_metadata.patch.cover.",
+        {{"cover_id",number(2147483647,1)},{"work_id",id},{"file_id",id},{"candidate_sha256",string(64,64)},
+         {"max_edge",number(8192,256)},{"jpeg_quality",number(100,30)}});
     add("list_release_watches","List pending releases (default), shelves or books with explicit watches. Filter by watch for shelves/books. Request a shelf_id for its notes. Today counts as upcoming.",
         combined(page,{{"scope",combined(string(),{{"enum",Array{"pending","shelves","books"}}})},
                        {"watch",watch},{"shelf_id",id}}));
@@ -171,11 +188,12 @@ static Array toolSchemas(bool readOnly)
     add("manage_collections","List ordered collections with no patch. Books is the fixed first collection for all formats. Patch a custom collection's name or position by section_id with library_id and expected_revision. Omit section_id to create using generation as expected_revision.",
         combined(page,combined(change,{{"section_id",id},{"patch",object({{"name",string()},{"position",number()}})}})),{},true);
     const Object tags{{"type","array"},{"items",string(120)},{"maxItems",64}};
-    add("update_metadata","Patch one work. Use section_id for placement, position for ordering, sequence for exact labels such as 10.5. Empty text or tags clears that field. preferred_file must belong to this work.",
+    add("update_metadata","Patch one work. Set cover to the staged preview_cover sha256 or reset to restore original art. "
+        "Use section_id for placement, position for order, sequence for labels like 10.5. Empty optional text or tags clears that field.",
         combined(change,{{"work_id",id},{"patch",object({
             {"title",string(1024)},{"author",string(1024,0)},{"series",string(512,0)},{"sequence",string(64,0)},
             {"notes",string(16384,0)},{"curation_note",string(16384,0)},{"tags",tags},{"position",number()},
-            {"release_watch",watch},{"section_id",id},{"preferred_file",id}})}}),
+            {"release_watch",watch},{"section_id",id},{"preferred_file",id},{"cover",string(64)}})}}),
         {"library_id","work_id","expected_revision","patch"},true);
     add("update_releases","Patch a pending release by release_id or create using generation as expected_revision. Supply title, kind, release_date (YYYY, YYYY-MM or YYYY-MM-DD), source_url and last_checked (YYYY-MM-DD) for new entries. For shelf_id patch only release_watch.",
         combined(change,{{"release_id",id},{"shelf_id",id},{"patch",object({
@@ -197,7 +215,7 @@ QJsonArray Curation::tools() const
     return readOnly ? readers : editors;
 }
 
-QJsonObject Curation::call(const QString &tool, const Object &args) const
+QJsonObject Curation::call(const QString &tool, const Object &args)
 {
     Object schema;
     for (const QJsonValue entry : tools())
@@ -206,6 +224,59 @@ QJsonObject Curation::call(const QString &tool, const Object &args) const
     if (schema.isEmpty())
         fail("Unknown or disabled tool.");
     validate(args,schema);
+    if (tool == "search_book_sources")
+        return BookSources::search(args["provider"].toString(),args["query"].toString(),args["offset"].toInt());
+    if (tool == "preview_cover") {
+        const int sources = args.contains("work_id") + args.contains("cover_id") + args.contains("candidate_sha256");
+        if (sources != 1 || (args.contains("file_id") && !args.contains("work_id")))
+            fail("Choose work_id with optional file_id, cover_id, or candidate_sha256.");
+        CoverImage image;
+        if (args.contains("cover_id")) {
+            image = BookSources::cover(args["cover_id"].toInt());
+        } else if (args.contains("candidate_sha256")) {
+            Catalog db(root,Catalog::Access::ReadOnly,libraryId);
+            const auto key = args["candidate_sha256"].toString();
+            if (QString::fromLatin1(QByteArray::fromHex(key.toLatin1()).toHex()) != key)
+                fail("Supply the lowercase SHA-256 of the candidate cover.");
+            const auto path = db.root.absoluteFilePath("cache/cover-candidates/" + key);
+            if (QFileInfo(path).canonicalFilePath() != path)
+                fail("Place a regular file at cache/cover-candidates/<sha256> in this library.");
+            image = CoverImage::fromFile(path);
+            if (image.key() != key) fail("The candidate cover no longer matches its digest.");
+        } else {
+            Catalog db(root,Catalog::Access::ReadOnly,libraryId);
+            const QString work = args["work_id"].toString();
+            auto files = db.query("SELECT f.id,w.cover_path,w.revision FROM work w JOIN edition e ON e.work_id=w.id "
+                                  "JOIN book_file f ON f.edition_id=e.id WHERE w.id=? "
+                                  "ORDER BY (f.id=w.preferred_file) DESC,f.id",{work});
+            while (files.next()) {
+                const auto id = files.value(0).toString();
+                if (args.contains("file_id") && args["file_id"] != id) continue;
+                const auto relative = files.value(1).toString();
+                if (!args.contains("file_id") && !relative.isEmpty()) {
+                    const auto path = db.root.absoluteFilePath(relative);
+                    if (!relative.startsWith("attachments/covers/") || QDir::cleanPath(relative) != relative ||
+                        QFileInfo(path).canonicalFilePath() != path)
+                        fail("Managed cover unavailable. Specify an EPUB file_id for embedded artwork.");
+                    image = CoverImage::fromFile(path);
+                } else {
+                    const auto path = db.filePath(id);
+                    if (!path.endsWith(".epub")) fail("No managed cover or readable EPUB for this file.");
+                    image = CoverImage::decode(readEpub(path,true).cover,"epub:" + id);
+                }
+                break;
+            }
+            if (image.key().isEmpty()) fail("No matching work and file. Refresh with inspect_book.");
+        }
+        const auto original = image.details();
+        const bool resize = args.contains("max_edge") || args.contains("jpeg_quality");
+        if (resize)
+            image = image.optimized(args["max_edge"].toInt(8192),args["jpeg_quality"].toInt(85));
+        stage(image);
+        auto result = image.details();
+        if (resize) result["original"] = original;
+        return result;
+    }
     const bool edit = args.contains("patch") || tool == "reconcile_holdings";
     const bool apply = args.contains("preview_token");
     if (apply != args.contains("request_id") || (apply && (!edit || readOnly)))
@@ -262,8 +333,11 @@ QJsonObject Curation::search(Catalog &db, const Object &args) const
     if (!text.isEmpty())
         sql += ",(SELECT group_concat(coalesce(o.original_path,f.original_name),char(10)) FROM book_file f "
                "JOIN edition e ON f.edition_id=e.id LEFT JOIN file_origin o ON o.file_id=f.id WHERE e.work_id=w.id) paths ";
-    sql += "FROM work w JOIN section s ON s.id=w.section_id" + where +
-           " ORDER BY s.name_key='books' DESC,s.position NULLS LAST,s.name_key,w.position NULLS LAST,w.title COLLATE NOCASE,w.id";
+    sql += "FROM work w JOIN section s ON s.id=w.section_id" + where + " ORDER BY ";
+    if (args["order"] == "recent")
+        sql += "(SELECT max(r.rowid) FROM edition e JOIN book_file f ON f.edition_id=e.id "
+               "JOIN import_receipt r ON r.file_id=f.id WHERE e.work_id=w.id) DESC NULLS LAST,";
+    sql += "s.name_key='books' DESC,s.position NULLS LAST,s.name_key,w.position NULLS LAST,w.title COLLATE NOCASE,w.id";
 
     // Keep count and page in the same snapshot. Only free text needs a
     // Unicode-aware pass in Qt. SQLite's built-in NOCASE handles ASCII.
@@ -325,16 +399,40 @@ QJsonObject Curation::inspect(Catalog &db, const QString &id, const Object &args
     if (!results.next())
         fail("Unknown work_id " + id + ". Refresh with search_library.");
     auto work = row(results);
+    const auto art = db.coverDetails(id);
+    if (!art.isEmpty()) work["custom_cover"] = art;
     Array files;
     QString filesSql = "SELECT f.id file_id,e.id edition_id,f.original_name,f.size,o.original_path ";
     if (args["include_origin"].toBool())
         filesSql += ",coalesce(o.metadata,'{}') metadata ";
+    if (args["include_quality"].toBool())
+        filesSql += ",lower(hex(f.sha256)) import_sha256, "
+                    "(SELECT r.rowid FROM import_receipt r WHERE r.file_id=f.id) import_order ";
     auto rows = db.query(filesSql + "FROM edition e JOIN book_file f ON f.edition_id=e.id "
                          "LEFT JOIN file_origin o ON o.file_id=f.id WHERE e.work_id=? ORDER BY f.id", {id});
     while (rows.next()) {
         auto file = row(rows);
         const auto fileId = file["file_id"].toString();
-        file["available"] = !db.filePath(fileId).isEmpty();
+        const auto path = db.filePath(fileId);
+        file["available"] = !path.isEmpty();
+        if (args["include_quality"].toBool() && !path.isEmpty()) {
+            Object quality;
+            QFile input(path);
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            if (input.open(QIODevice::ReadOnly) && hash.addData(&input)) {
+                quality["current_bytes"] = input.size();
+                quality["current_sha256"] = QString::fromLatin1(hash.result().toHex());
+                quality["matches_import"] = quality["current_sha256"] == file["import_sha256"];
+            } else quality["error"] = "Could not read the file.";
+            if (path.endsWith(".epub")) {
+                try {
+                    quality["epub"] = epubInventory(path);
+                } catch (const std::exception &error) {
+                    quality["epub_error"] = QString::fromUtf8(error.what());
+                }
+            }
+            file["quality"] = quality;
+        }
         if (args["include_progress"].toBool()) {
             Array marks;
             auto m = db.query("SELECT source,locator,observed_at FROM progress WHERE file_id=? ORDER BY observed_at DESC",{fileId});
@@ -520,6 +618,16 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
             fail("Use reconcile_holdings to record an acquisition.");
     }
     Object diff;
+    const auto cover = patch.take("cover").toString();
+    const bool reset = cover == "reset";
+    if (!cover.isEmpty()) {
+        const auto previous = db.coverDetails(id);
+        if (reset && previous.isEmpty()) fail("This work already uses its original cover.");
+        if (!reset && cover != staged.key())
+            fail("Preview the cover again and supply its sha256 in this session.");
+        if (!reset && previous["sha256"] == cover) fail("This cover is already selected.");
+        diff["cover"] = Object{{"from",previous},{"to",reset ? Object{} : staged.details()}};
+    }
     for (auto field = patch.begin(); field != patch.end(); ++field) {
         if (field.value() != before.value(field.key()))
             diff[field.key()] = Object{{"from",before.value(field.key()).isUndefined()
@@ -531,6 +639,9 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
     const auto next = create ? qint64(1) : expected + 1;
     Object preview{{key,id},{"action",close ? "acquire" : create ? "create" : "update"},
                    {"changes",diff},{"context",context},{"file_changes",Array{}}};
+    if (!cover.isEmpty() && !reset)
+        preview["file_changes"] = Array{Object{{"action","store_or_reuse_cover"},{"sha256",cover},
+                                                {"bytes",staged.bytes().size()}}};
     const auto token = QString::fromLatin1(digest({{"intent",intent},{"preview",preview}}).toHex());
     if (!apply) {
         preview["preview_token"] = token;
@@ -550,7 +661,9 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
         // Only columns approved by update_metadata's closed patch schema reach this list.
         if (patch.contains("section_id"))
             db.ensureDestination(patch["section_id"].toString());
-        QStringList sets;
+        if (!cover.isEmpty())
+            db.writeCover(id,reset ? nullptr : &staged);
+        QStringList sets{"revision=revision+1"};
         QVariantList values;
         for (auto field = patch.begin(); field != patch.end(); ++field) {
             sets << field.key() + "=?";
@@ -559,7 +672,7 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
                        : field.value().toVariant());
         }
         values << id;
-        db.query("UPDATE work SET revision=revision+1," + sets.join(',') + " WHERE id=?",values);
+        db.query("UPDATE work SET " + sets.join(',') + " WHERE id=?",values);
     } else if (shelf) {
         db.query("UPDATE shelf_note SET release_watch=?,revision=revision+1 WHERE id=?",
                  {value["release_watch"].toString(),id});

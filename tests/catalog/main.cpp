@@ -1,6 +1,8 @@
 #include "catalog.h"
 #include "../epub_fixture.h"
 
+#include <QCryptographicHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -36,6 +38,64 @@ void execute(const QString &root, const QString &sql, int expectedCount = -1)
 class CatalogTest final : public QObject {
     Q_OBJECT
 private slots:
+    void guidanceUpgrade()
+    {
+        QTemporaryDir temp;
+        const auto root = temp.filePath("managed");
+        Catalog::create(root);
+        Catalog catalog(root, Catalog::Access::ReadOnly);
+        const auto read = [&](const QString &name) {
+            QFile file(root + "/" + name);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+        };
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(root + "/" + name);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(bytes), bytes.size());
+        };
+        const auto encode = [](const QJsonObject &obj) {
+            return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+        };
+        const QString shard = ".context/records/librarian.jsonl";
+        const QString manifest = ".context/library-defaults.json";
+        const auto stock = read(shard);
+        auto hashes = QJsonDocument::fromJson(read(manifest)).object();
+        QVERIFY(hashes.size() >= 3);
+        const auto guide = read("AGENTS.md");
+        QVERIFY(guide.contains("agent-workflow"));
+        write("AGENTS.md", guide + "Local addition");
+        write("AGENTS.local.md", "Local preferences");
+        QByteArray mixed, expected;
+        for (const auto &line : stock.trimmed().split('\n')) {
+            auto record = QJsonDocument::fromJson(line).object();
+            const auto key = record["id"].toString();
+            if (key == "librarian:releases") continue; // deliberately removed
+            if (key == "librarian:quality") {
+                record["answer"] = "An older default";
+                hashes[key] = QString::fromLatin1(QCryptographicHash::hash(
+                    encode(record), QCryptographicHash::Sha256).toHex());
+            }
+            if (key == "librarian:placement") record["answer"] = "Custom placement";
+            mixed += encode(record) + '\n';
+            expected += (key == "librarian:placement" ? encode(record) : line) + '\n';
+        }
+        const auto extra = QByteArray("{\"id\":\"librarian:zlocal\",\"answer\":\"Keep this\"}\n");
+        write(shard, mixed + extra);
+        write(manifest, encode(hashes));
+        catalog.refreshInstructions();
+        catalog.refreshInstructions();
+        QCOMPARE(read(shard), expected + extra);
+        QVERIFY(read(shard).contains("Custom placement"));
+        QCOMPARE(read("AGENTS.md"), guide + "Local addition");
+        QCOMPARE(read("AGENTS.local.md"), "Local preferences");
+        write("AGENTS.md", "Owner instructions");
+        write(".context/records/format.json", "{\"dotcontext\":99}");
+        write(shard, "foreign");
+        catalog.refreshInstructions();
+        QCOMPARE(read("AGENTS.md"), "Owner instructions");
+        QCOMPARE(read(shard), "foreign");
+    }
+
     void interruptedPublication_data()
     {
         QTest::addColumn<bool>("published");
