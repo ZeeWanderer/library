@@ -16,6 +16,16 @@ find_package(libzip CONFIG REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 include(GNUInstallDirs)
 
+# KDE can select 22 px for a 24 px request, blurring the book spines.
+# Check in the finished PNGs. Only artwork changes need the renderer.
+set(library_icon_sizes 16 24 32 48 64 256)
+add_executable(render-library-icon EXCLUDE_FROM_ALL tools/render-library-icon.cpp)
+target_link_libraries(render-library-icon PRIVATE Qt6::Gui)
+add_custom_target(icons
+    COMMAND render-library-icon ${library_icon_sizes}
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    VERBATIM)
+
 add_subdirectory(src)
 
 include(CTest)

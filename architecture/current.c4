@@ -8,7 +8,7 @@ model {
     }
     launcher = component 'KDE development launcher' {
       metadata { source 'linux/library.desktop.in' reader 'linux/library-reader.desktop.in' }
-      description 'The visible Library and Library Reader launchers use bin/library and bin/library-reader. Both use the Release executable. The reader desktop entry accepts a local file or opens its file picker. Debug uses bin/libraryd.'
+      description 'The visible Library and Library Reader launchers use bin/library and bin/library-reader. Both use the Release executable. KDE selects the shelf icon by name from hicolor. The reader keeps its separate open-book SVG and accepts a local file or opens its file picker. Debug uses bin/libraryd.'
     }
     install = component 'Installed application and private Qt runtime' {
       metadata { source 'linux/install.cmake' }
@@ -42,7 +42,7 @@ model {
       description 'Swipe, horizontal or Shift wheel and Left/Right move through the fixed Books shelf and the ordered custom collections with end wrapping. A frozen outgoing case and one destination slide by a full viewport width. The picker can jump to any collection. The frame stays fixed. Up/Down and a vertical GridView scroll rows behind the frame. At 100% the grid fits covers in 111 by 150 points with 42-point margins and a minimum 46-point gap. Book size changes the cover box and row pitch, which is cover height plus 42 points. The boards, bindings and shadow depths stay fixed. Whole-point cells keep the layout and GridView column counts equal. Whole and fractional wheel ticks extend a bounded target. WheelMotion extends the curve for slow repeated turns, preserves speed across forward ticks and samples through FrameAnimation while active. Touchpad pixels and dragging remain direct. Travel follows the desktop line count independently of book zoom. Drag and wheel stop at the bounds without an indicator. An open case has at least one row of travel. A stationary long press reserves its original slot. After pointer travel, the held cell centre determines the insertion preview. Keep that preview until the model is replaced. The rail shadow follows the back panel, shelf tops and covers.'
     }
     art = data 'Application artwork' {
-      metadata { source 'resources' manifest 'resources/artwork.cmake' shader 'resources/wood/cabinet.frag' credits 'resources/wood/credits.txt' circle 'resources/toolbar/search-button.svg' }
+      metadata { source 'resources' manifest 'resources/artwork.cmake' shader 'resources/wood/cabinet.frag' credits 'resources/wood/credits.txt' circle 'resources/toolbar/search-button.svg' shelfIcons 'resources/icons/library' renderer 'tools/render-library-icon.cpp' }
       description 'The reader, wood, book, toolbar and popover directories mirror paths under qrc:/resources/. The application bundles five photographic maps and the cabinet and page-turn shaders. The fixed frame and both scrolling pages share a mipmapped backing scan, a long apple board and fine maple detail. Grain on the shelf top meets its front at a common edge. The shader shades each surface in logical points at display density, including the fixed toolbar and rail shadows. QML projects the shadows onto passing covers. SVG provides the cover shadow, binding, selection checkmark, New banner, toolbar caps and popover controls. Above 1× effective UI density, the badge weave and recessed checkmark use the fine SVG variants. The clear control keeps the brighter 1× opacity at every density. Cover resolution accounts for both size settings and screen density. KDE reads the launcher icon from disk.'
     }
     settings = data 'XDG library/library.conf'
@@ -69,7 +69,8 @@ model {
       description 'The default Books collection reuses the existing row or receives a stable ID and is stored on the first placement. The v2 catalog adds collection order, preferred files, source observations, shelf notes, release details and curation receipts. The initial migration populated it after verifying an independent copy and restore.'
     }
     files = data 'Managed books, attachments and cover images'
-    build -> launcher 'make desktop registers the checkout with the user desktop'
+    build -> launcher 'make desktop registers the checkout and installs the six Honey PNG sizes under the user hicolor theme'
+    install -> art 'Installs the shelf PNGs and the scalable reader icon. Only make icons regenerates the checked-in PNGs from the cherry and maple scans.'
     install -> server 'The executable selects QCoreApplication before any GUI setup when invoked with --mcp'
     launcher -> app 'Runs bin/library in Release without a terminal'
     build -> install 'Deploy Release with both launchers, desktop entries and icons and a private Qt runtime'

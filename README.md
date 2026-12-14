@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="resources/icons/library.svg" width="112" height="112" alt="">
+  <img src="resources/icons/library/256.png" width="112" height="112" alt="">
 </p>
 <h1 align="center">Library</h1>
 <p align="center">A wooden bookshelf and ebook reader for KDE Plasma on Wayland.</p>

@@ -2,7 +2,6 @@
 set(desktop_exec "${PROJECT_SOURCE_DIR}/bin/library")
 string(REPLACE "%" "%%" desktop_exec "${desktop_exec}")
 set(reader_exec "${desktop_exec}-reader")
-set(desktop_icon "${PROJECT_SOURCE_DIR}/resources/icons/library.svg")
 set(reader_icon "${PROJECT_SOURCE_DIR}/resources/icons/library-reader.svg")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/library.desktop.in"
     "${CMAKE_CURRENT_BINARY_DIR}/dev/library.desktop" @ONLY)
@@ -37,7 +36,6 @@ install(CODE "
         include(\"${deploy_library}\")
     endfunction()
     deploy_library()
-    set(desktop_icon library)
     set(reader_icon library-reader)
     set(desktop_exec \"\${CMAKE_INSTALL_PREFIX}/bin/library\")
     string(REPLACE \"%\" \"%%\" desktop_exec \"\${desktop_exec}\")
@@ -50,5 +48,9 @@ install(CODE "
         \"${CMAKE_CURRENT_BINARY_DIR}/library-reader.desktop\"
         DESTINATION \"\${CMAKE_INSTALL_PREFIX}/share/applications\")
 ")
-install(FILES "${desktop_icon}" "${reader_icon}" DESTINATION share/icons/hicolor/scalable/apps)
+foreach(size IN LISTS library_icon_sizes)
+    install(FILES "${PROJECT_SOURCE_DIR}/resources/icons/library/${size}.png"
+        DESTINATION "share/icons/hicolor/${size}x${size}/apps" RENAME library.png)
+endforeach()
+install(FILES "${reader_icon}" DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES "${PROJECT_SOURCE_DIR}/resources/wood/credits.txt" DESTINATION share/licenses/library RENAME wood-credits.txt)

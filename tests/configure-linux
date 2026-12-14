@@ -13,6 +13,8 @@ export XDG_DATA_HOME="$PWD/data"
 export CMAKE_PREFIX_PATH="$PWD/local" PKG_CONFIG_PATH="$PWD/pc"
 export CXX="$PWD/compiler"
 mkdir -p tools linux kit/lib/cmake/Qt6 local/lib/cmake pc vcpkg/scripts/buildsystems
+mkdir -p resources/icons
+cp -R "$source_dir/resources/icons/library" resources/icons/
 touch kit/lib/cmake/Qt6/Qt6Config.cmake
 cp "$source_dir/Makefile" .
 cp "$source_dir"/tools/{configure,publish,qt}-linux tools/
@@ -74,6 +76,10 @@ before=$(stat -c '%i' bin/library)
 check 1 build unchanged
 test "$(stat -c '%i' bin/library)" = "$before"
 check 1 desktop launcher
+for size in 16 24 32 48 64 256; do
+    cmp "resources/icons/library/$size.png" "$XDG_DATA_HOME/icons/hicolor/${size}x$size/apps/library.png"
+done
+test ! -e "$XDG_DATA_HOME/icons/hicolor/22x22/apps/library.png"
 grep -Fx "Exec=$PWD/bin/library" "$XDG_DATA_HOME/applications/library.desktop"
 grep -Fx "Exec=$PWD/bin/library-reader --reader %f" "$XDG_DATA_HOME/applications/library-reader.desktop"
 test bin/library-reader -ef bin/library
