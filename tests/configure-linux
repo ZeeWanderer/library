@@ -6,19 +6,18 @@ source_dir=$1
 sandbox=$(mktemp -d "$2/configure-test.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 cd "$sandbox"
-unset MAKEFLAGS MFLAGS MAKEOVERRIDES FORCE_CONFIGURE
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES FORCE_CONFIGURE PREFIX DESTDIR XDG_DATA_HOME
 export QT_ROOT_DIR="$PWD/kit" VCPKG_ROOT="$PWD/vcpkg"
-export PREFIX="$PWD/install" PRESET=linux
-export XDG_DATA_HOME="$PWD/data"
+export HOME="$PWD/user" PRESET=linux
 export CMAKE_PREFIX_PATH="$PWD/local" PKG_CONFIG_PATH="$PWD/pc"
 export CXX="$PWD/compiler"
-mkdir -p tools linux kit/lib/cmake/Qt6 local/lib/cmake pc vcpkg/scripts/buildsystems
-mkdir -p resources/icons
-cp -R "$source_dir/resources/icons/library" resources/icons/
+mkdir -p src tools linux kit/lib/cmake/Qt6 local/lib/cmake pc vcpkg/scripts/buildsystems
+mkdir -p "$HOME"
 touch kit/lib/cmake/Qt6/Qt6Config.cmake
 cp "$source_dir/Makefile" .
 cp "$source_dir"/tools/{configure,publish,qt}-linux tools/
-cp "$source_dir/linux/qt.lock" linux/
+cp "$source_dir"/linux/{qt.lock,install.cmake,library.desktop.in,library-reader.desktop.in} linux/
+printf 'include(../linux/install.cmake)\n' >src/CMakeLists.txt
 printf '#!/bin/bash\nexec c++ "$@"\n' >compiler
 chmod +x compiler
 echo '{}' >vcpkg.json
@@ -47,9 +46,7 @@ set(worker "${CMAKE_BINARY_DIR}/bin/library-render$<$<CONFIG:Debug>:d>")
 add_custom_command(OUTPUT "${worker}" COMMAND "${CMAKE_COMMAND}" -E copy
     "${CMAKE_SOURCE_DIR}/sample" "${worker}" DEPENDS sample)
 add_custom_target(library ALL DEPENDS "${output}" "${worker}")
-file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library\n")
-file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library-reader.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library-reader --reader %f\n")
-install(FILES "${output}" "${worker}" DESTINATION bin)
+add_subdirectory(src)
 CMAKE
 
 check() {
@@ -60,15 +57,29 @@ check() {
     fi
 }
 
+check_launchers() {
+    grep -Fx "Exec=\"$PWD/bin/library\"" "$1/applications/library.desktop"
+    grep -Fx "Exec=\"$PWD/bin/library-reader\" --reader %f" "$1/applications/library-reader.desktop"
+    grep -Fx "Icon=$PWD/resources/icons/library/256.png" "$1/applications/library.desktop"
+    grep -Fx "Icon=$PWD/resources/icons/library-reader.svg" "$1/applications/library-reader.desktop"
+    test ! -e "$1/icons"
+    test ! -e "$1/licenses"
+}
+
 check 1 install creation
+check_launchers "$HOME/.local/share"
 test ! -e bin/libraryd
-test ! -e install/bin/libraryd
-test ! -e install/bin/library-renderd
-cmp bin/library-render install/bin/library-render
+test ! -e "$HOME/.local/bin"
+test ! -e "$HOME/.local/lib"
+cmp bin/library-render build/linux/bin/library-render
+test bin/library-reader -ef bin/library
 test -x bin/library
 test ! -L bin/library
 cmp bin/library build/linux/bin/library
 test ! -e research
+cmake --install build/linux --config Release --prefix "$PWD/direct"
+check_launchers "$PWD/direct/share"
+test "$(find direct ! -type d | wc -l)" = 2
 # Simulate an obsolete checkout symlink and verify that publishing is atomic.
 ln -sfnT ../unavailable bin/library
 check 1 build both
@@ -81,27 +92,27 @@ cmp bin/library-renderd build/linux/bin/library-renderd
 before=$(stat -c '%i' bin/library)
 check 1 build unchanged
 test "$(stat -c '%i' bin/library)" = "$before"
+export XDG_DATA_HOME="$PWD/custom data"
+PREFIX="$PWD/install" check 1 install staged
+check_launchers "$PWD/install/share"
+test "$(find install ! -type d | wc -l)" = 2
+test ! -e "$XDG_DATA_HOME"
 check 1 desktop launcher
-for size in 16 24 32 48 64 256; do
-    cmp "resources/icons/library/$size.png" "$XDG_DATA_HOME/icons/hicolor/${size}x$size/apps/library.png"
-done
-test ! -e "$XDG_DATA_HOME/icons/hicolor/22x22/apps/library.png"
-grep -Fx "Exec=$PWD/bin/library" "$XDG_DATA_HOME/applications/library.desktop"
-grep -Fx "Exec=$PWD/bin/library-reader --reader %f" "$XDG_DATA_HOME/applications/library-reader.desktop"
-test bin/library-reader -ef bin/library
-# Keep initial installation and edit distinct on filesystems with coarse mtimes.
-touch -t 200001010000 install/bin/library install/bin/library-render
+check_launchers "$XDG_DATA_HOME"
+PREFIX=/usr DESTDIR="$PWD/stage" check 1 install destdir
+check_launchers "$PWD/stage/usr/share"
+test "$(find stage ! -type d | wc -l)" = 2
 echo 'changed' >sample
 check 1 install source-edit
-cmp sample install/bin/library
+check_launchers "$XDG_DATA_HOME"
 cmp sample bin/library
 cmp sample bin/library-reader
+cmp sample bin/library-render
 grep -Fx original bin/libraryd
 check 1 debug debug-only
 cmp sample bin/libraryd
-test ! -e install/bin/libraryd
-test ! -e install/bin/library-renderd
-cmp bin/library-render install/bin/library-render
+test ! -e install/bin
+test ! -e install/lib
 echo 'both' >sample
 check 1 build both-updated
 cmp sample bin/library
@@ -204,6 +215,9 @@ cmp sdk/bin/qsb "$(cat selected)/bin/qsb"
 test ! -s "$second/bin/qsb"
 test "$(wc -l <downloads)" = 5
 test ! -e research
+cmake --install build/linux --config Release --prefix "$PWD/direct"
+check_launchers "$PWD/direct/share"
+test "$(find direct ! -type d | wc -l)" = 2
 # The published programs must survive disposal of the entire build tree.
 mv build old-build
 cmp sample bin/library

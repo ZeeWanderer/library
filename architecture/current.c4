@@ -6,11 +6,11 @@ model {
       metadata { source 'Makefile' targets 'src/CMakeLists.txt' configure 'tools/configure-linux' qt 'tools/qt-linux' pin 'linux/qt.lock' publish 'tools/publish-linux' presets 'CMakePresets.json' }
       description 'Make uses C++23 and defaults to Clang with matching clang-scan-deps. On Linux x86-64 it verifies pinned Qt archives against linux/qt.lock and prepares the kit under .deps/qt. QT_ROOT_DIR selects an external kit. CMake requires the same exact version. Compiler, SDK, host tools and package inputs determine when to regenerate. Make selects Release and Debug in turn in the same Ninja Multi-Config build tree. Each configuration owns its C++ module maps. Scan native module targets, importers and their generated Qt adapters. Leave QML cache units unscanned. Make publishes regular executables from build/<preset>/bin to the checkout bin directory.'
     }
-    launcher = component 'KDE development launcher' {
+    launcher = component 'KDE checkout launchers' {
       metadata { source 'linux/library.desktop.in' reader 'linux/library-reader.desktop.in' }
-      description 'The visible Library and Library Reader launchers use bin/library and bin/library-reader. Both use the Release executable. KDE selects the shelf icon by name from hicolor. The reader keeps its separate open-book SVG and accepts a local file or opens its file picker. Debug uses bin/libraryd.'
+      description 'The visible Library and Library Reader launchers use bin/library and bin/library-reader. Both use the Release executable. The entries reference the Honey PNG and reader SVG in the checkout. The reader keeps its separate open-book SVG and accepts a local file or opens its file picker. Debug uses bin/libraryd.'
     }
-    install = component 'Installed application and private Qt runtime' {
+    install = component 'Desktop registration' {
       metadata { source 'linux/install.cmake' }
     }
     app = component 'Qt Quick application' {
@@ -73,15 +73,12 @@ model {
       description 'The default Books collection reuses the existing row or receives a stable ID and is stored on the first placement. The v2 catalog adds collection order, preferred files, source observations, shelf notes, release details and curation receipts. The initial migration populated it after verifying an independent copy and restore.'
     }
     files = data 'Managed books, attachments and cover images'
-    build -> launcher 'make desktop registers the checkout and installs the six Honey PNG sizes under the user hicolor theme'
-    install -> art 'Installs the shelf PNGs and the scalable reader icon. Only make icons regenerates the checked-in PNGs from the cherry and maple scans.'
-    install -> server 'The executable selects QCoreApplication before any GUI setup when invoked with --mcp'
+    install -> launcher 'make install and its desktop alias register only the two desktop files in the user applications directory'
+    app -> server 'The executable selects QCoreApplication before any GUI setup when invoked with --mcp'
     launcher -> app 'Runs bin/library in Release without a terminal'
-    build -> install 'Deploy Release with both launchers, desktop entries and icons and a private Qt runtime'
+    build -> install 'Build Release and generate checkout paths for the KDE launchers'
     build -> art 'Compiles the cabinet and page-turn shaders and embeds the maps, credits and control SVGs in the application and shelf test'
     launcher -> art 'Uses the shelf and open-book icons under resources/icons'
-    install -> art 'Installs both icons into the hicolor theme'
-    install -> app 'Starts the installed executable'
     server -> settings 'Uses lastLibrary only when no root is specified'
     server -> curation 'Dispatches typed tool calls and returns structured results over standard output'
     window -> lookup 'Review a local file or a requested search. Single EPUB imports can opt into a lookup by unambiguous ISBN.'
@@ -142,7 +139,6 @@ model {
     pagination -> renderer 'Queue the visible spread, then bounded lookahead'
     renderer -> engine 'Launch the sibling binary and exchange bounded, versioned requests and replies over private pipes'
     build -> engine 'Build the pinned vcpkg overlay and link the native engine into Release and Debug workers'
-    install -> engine 'Deploy the Release worker beside the application with the dependency notices under share/licenses/library'
     engine -> files 'Read the book in place'
     engine -> loose 'Read a standalone file at its existing location'
     shelf -> readers 'Open in… for any edition and default for PDF, CBZ and unsupported formats'

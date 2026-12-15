@@ -25,7 +25,7 @@ export VCPKG_ROOT=/path/to/vcpkg
 make run
 ```
 
-`make` builds release and debug binaries in `bin/`. `make desktop` registers this checkout with KDE. `make install` installs the release and its Qt runtime under `~/.local`.
+`make` builds Release and Debug binaries in `bin/`. `make install` (also `make desktop`) builds Release and registers two KDE launchers in `$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`). Both use the executables and icons in this checkout. Run `make install` again if you move it.
 
 ## License
 

@@ -17,7 +17,6 @@ find_package(Qt6 ${qt_version} EXACT CONFIG REQUIRED COMPONENTS Quick QuickContr
 find_package(libzip CONFIG REQUIRED)
 find_package(libmupdf CONFIG REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
-include(GNUInstallDirs)
 
 # KDE can select 22 px for a 24 px request, blurring the book spines.
 # Check in the finished PNGs. Only artwork changes need the renderer.

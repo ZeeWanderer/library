@@ -14,8 +14,9 @@ export CC CXX
 # The local preset is optional. A supplied Qt kit selects the shared preset.
 PRESET ?= $(if $(QT_ROOT_DIR),linux,$(if $(shell grep -l '"local"' CMakeUserPresets.json 2>/dev/null),local,linux))
 BUILD_DIR := $(CURDIR)/build/$(PRESET)
-PREFIX ?= $(HOME)/.local
-XDG_DATA_HOME ?= $(HOME)/.local/share
+# An explicit prefix stages launchers without touching the user's menu.
+DATA_DIR := $(if $(PREFIX),$(PREFIX)/share,$(or $(XDG_DATA_HOME),$(HOME)/.local/share))
+APPLICATIONS := $(DESTDIR)$(DATA_DIR)/applications
 JOBS ?= $(or $(CMAKE_BUILD_PARALLEL_LEVEL),6)
 export VCPKG_DISABLE_METRICS := 1
 
@@ -51,26 +52,19 @@ run: release
 icons: configure
 	cmake --build --preset "$(PRESET)" --config Release --parallel "$(JOBS)" --target icons
 
-# Point KDE at the checkout. Subsequent builds update the same executable.
-desktop: release
-	@set -e; for icon in resources/icons/library/*.png; do \
-		size=$${icon##*/}; size=$${size%.png}; \
-		install -Dm644 "$$icon" "$(XDG_DATA_HOME)/icons/hicolor/$${size}x$$size/apps/library.png"; \
-	done
-	install -Dm644 "$(BUILD_DIR)/src/dev/library.desktop" "$(XDG_DATA_HOME)/applications/library.desktop"
-	install -Dm644 "$(BUILD_DIR)/src/dev/library-reader.desktop" "$(XDG_DATA_HOME)/applications/library-reader.desktop"
-	@if command -v update-desktop-database >/dev/null; then update-desktop-database "$(XDG_DATA_HOME)/applications"; fi
-
+# The executables and icons stay in the checkout. Both names register it once.
+desktop: install
 install: release
-	cmake --install "$(BUILD_DIR)" --config Release --prefix "$(PREFIX)"
-	@if [[ -z "$(DESTDIR)" && -d "$(PREFIX)/share/applications" ]] && command -v update-desktop-database >/dev/null; then \
-		update-desktop-database "$(PREFIX)/share/applications"; \
+	install -DCm644 -t "$(APPLICATIONS)" "$(BUILD_DIR)/src/library.desktop" \
+		"$(BUILD_DIR)/src/library-reader.desktop"
+	@if [[ -z "$(DESTDIR)$(PREFIX)" ]] && command -v update-desktop-database >/dev/null; then \
+		update-desktop-database "$(APPLICATIONS)"; \
 	fi
 
 help:
 	@printf '%s\n' 'make [build|release|debug|test|run|desktop|install|icons]' \
 	  'build publishes the app, reader launcher and rendering workers in bin/. release and debug select a configuration.' \
-	  'run starts Library. desktop registers both launchers. install deploys Release with a private Qt runtime.' \
+	  'run starts Library. install (alias desktop) registers the two checkout launchers in $(APPLICATIONS).' \
 	  'icons regenerates the checked-in shelf icons from the wood scans.' \
 	  'Use CMake 3.28+, Ninja 1.11+, Clang with clang-scan-deps and a bootstrapped VCPKG_ROOT.' \
 	  'Linux x86-64 fetches the Qt kit pinned in linux/qt.lock using curl. Set QT_ROOT_DIR to supply your own.' \

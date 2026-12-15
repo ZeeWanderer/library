@@ -12,17 +12,3 @@ execute_process(
 )
 add_test(NAME qt_stack COMMAND shelf-probe "${CMAKE_CURRENT_BINARY_DIR}/sample.zip")
 set_tests_properties(qt_stack PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=wayland" LABELS "integration;graphics")
-
-# Stage only with an explicit --component Probe. Keep this out of product installs.
-include(GNUInstallDirs)
-install(TARGETS shelf-probe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-        COMPONENT Probe EXCLUDE_FROM_ALL)
-set(probe_options)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND probe_options INCLUDE_PLUGINS qwayland
-        EXCLUDE_PLUGINS qxcb qsqlibase qsqlmimer qsqlmysql qsqloci qsqlodbc qsqlpsql
-        EXCLUDE_PLUGIN_TYPES xcbglintegrations qmltooling)
-endif()
-qt_generate_deploy_qml_app_script(TARGET shelf-probe OUTPUT_SCRIPT deploy
-    NO_TRANSLATIONS ${probe_options})
-install(SCRIPT ${deploy} COMPONENT Probe EXCLUDE_FROM_ALL)
