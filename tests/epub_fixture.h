@@ -40,7 +40,8 @@ inline void writeEpub(const QString &path, const QList<QPair<QByteArray,QByteArr
     QCOMPARE(zip_close(archive),0);
 }
 
-inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, int paragraphs = 0)
+inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, int paragraphs = 0,
+                       const QByteArray &annotations = {})
 {
     const QByteArray styles = rtl ? "<meta property='rendition:spread'>none</meta>" : "";
     QByteArray opf = "<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'>"
@@ -84,7 +85,9 @@ inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, 
         entries.append({"nav.xhtml",nav + "</ol></nav></body></html>"});
     }
     entries.append({"book.opf",opf + "</manifest>" + spine + "</spine></package>"});
-    if (rtl) {
+    if (!annotations.isEmpty()) {
+        entries.append({"META-INF/calibre_bookmarks.txt",annotations});
+    } else if (rtl) {
         const QByteArray mark = R"json([{"type":"last-read","pos_type":"epubcfi","pos":"epubcfi(/6/2/4/4/1:21)","timestamp":"2025-01-01T12:30:00Z"}])json";
         entries.append({"META-INF/calibre_bookmarks.txt","encoding=json+base64:\n" + mark.toBase64()});
     }

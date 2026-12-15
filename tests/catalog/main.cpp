@@ -58,6 +58,73 @@ private slots:
         QVERIFY(epubAnchor(path,book,"epubcfi(/3/2/4/4/1:2)").before.isEmpty());
     }
 
+    void calibreRoundTrip()
+    {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("portable.epub");
+        writeNovel(path,true);
+        auto book = readEpub(path,false,true);
+        const auto stamp = QStringLiteral("2026-03-17T16:04:02.123Z");
+        const auto passage = epubAnchor(path,book,"epubcfi(/4/2/4/6/1:25)");
+        QVERIFY(updateEpubPosition(path,passage,stamp));
+        book = readEpub(path,false,true);
+        QCOMPARE(book.locator,"epubcfi(/4/2/4/6/1:25)");
+        QCOMPARE(book.timestamp,stamp);
+        const auto reloaded = epubAnchor(path,book,book.locator);
+        QCOMPARE(reloaded.after,passage.after);
+        QCOMPARE(reloaded.before,passage.before);
+        QVERIFY(!updateEpubPosition(path,{"","not a real passage",2,7},stamp));
+        const auto plain = temp.filePath("unmarked.epub");
+        writeNovel(plain);
+        QVERIFY(!updateEpubPosition(plain,passage,stamp));
+        QVERIFY(readEpub(plain).locator.isEmpty());
+    }
+
+    void calibreAnnotationsSurvive()
+    {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("marks.epub");
+        const auto original = QJsonDocument::fromJson(R"json([
+            {"type":"bookmark","title":"Here","pos":"epubcfi(/2/2/4/4/1:10)"},
+            {"type":"last-read","timestamp":"2022-01-01T00:00:00Z","pos_type":"epubcfi","pos":"epubcfi(/2/2/4/4/1:8)","extra":45},
+            {"type":"highlight","notes":"Do not drop this","style":{"color":"blue"}},
+            {"type":"last-read","timestamp":"2023-01-01T00:00:00Z","pos_type":"epubcfi","pos":"epubcfi(/4/2/4/4/1:10)","removed":true}
+        ])json");
+        writeNovel(path,false,3,0,"encoding=json+base64:\n"+original.toJson().toBase64());
+        const auto stamp = QStringLiteral("2026-03-17T16:04:02.123Z");
+        const auto dest = QStringLiteral("epubcfi(/6/2/4/4/1:0)");
+        const auto point = epubAnchor(path,readEpub(path,false,true),dest);
+        QVERIFY(updateEpubPosition(path,point,stamp));
+        auto *zip = zip_open(QFile::encodeName(path),ZIP_RDONLY|ZIP_CHECKCONS,nullptr);
+        QVERIFY(zip);
+        auto *file = zip_fopen(zip,"META-INF/calibre_bookmarks.txt",0);
+        QVERIFY(file);
+        QByteArray raw(4096,Qt::Uninitialized);
+        const auto length = zip_fread(file,raw.data(),raw.size());
+        zip_fclose(file);
+        zip_discard(zip);
+        QVERIFY(length > 0 && length < raw.size());
+        raw.truncate(length);
+        QVERIFY(raw.startsWith("encoding=json+base64:\n"));
+        const auto saved = QJsonDocument::fromJson(QByteArray::fromBase64(raw.mid(raw.indexOf('\n')+1)));
+        auto expected = original.array();
+        auto active = expected.at(1).toObject();
+        active["pos"] = dest;
+        active["timestamp"] = stamp;
+        expected[1] = active;
+        QCOMPARE(saved.array(),expected);
+
+        const auto old = temp.filePath("legacy.epub");
+        const QByteArray legacy = "calibre_current_page_bookmark*|!|?|*1*|!|?|*/2/4/4/1:21\n";
+        writeNovel(old,false,3,0,legacy);
+        QCOMPARE(readEpub(old,false,true).locator,"epubcfi(/4/2/4/4/1:21)");
+        QVERIFY(updateEpubPosition(old,point,stamp));
+        QCOMPARE(readEpub(old).locator,dest);
+        const auto mixed = temp.filePath("mixed.epub");
+        writeNovel(mixed,false,3,0,legacy+"my bookmark*|!|?|*2*|!|?|*/2/4/2/1:1");
+        QVERIFY(!updateEpubPosition(mixed,point,stamp));
+    }
+
     void guidanceUpgrade()
     {
         QTemporaryDir temp;

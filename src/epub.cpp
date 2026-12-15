@@ -69,15 +69,23 @@ QByteArray member(zip_t *archive, const QString &name, quint64 limit = 8 * 1024 
     return bytes;
 }
 
-void readProgress(const QByteArray &data, Publication &book)
+constexpr auto bookmarks = "META-INF/calibre_bookmarks.txt";
+const QByteArray marker("encoding=json+base64:");
+
+QJsonArray annotations(const QByteArray &data)
 {
-    const QByteArray prefix("encoding=json+base64:");
-    if (!data.startsWith(prefix))
-        return;
-    const auto rows = QJsonDocument::fromJson(QByteArray::fromBase64(data.mid(prefix.size()))).array();
+    if (!data.startsWith(marker)) return {};
+    auto encoded = data.mid(marker.size());
+    encoded.replace("\n","").replace("\r","");
+    return QJsonDocument::fromJson(QByteArray::fromBase64(encoded,QByteArray::AbortOnBase64DecodingErrors)).array();
+}
+
+int readProgress(const QJsonArray &rows, Publication &book)
+{
+    int selected = -1;
     QDateTime newest;
-    for (const auto &value : rows) {
-        const auto row = value.toObject();
+    for (int i = 0; i < rows.size(); ++i) {
+        const auto row = rows.at(i).toObject();
         if (row["type"] != "last-read" || row["removed"].toBool() || row["pos_type"] != "epubcfi")
             continue;
         const auto pos = row["pos"].toString();
@@ -87,15 +95,43 @@ void readProgress(const QByteArray &data, Publication &book)
             book.locator = pos;
             book.timestamp = timestamp;
             newest = when;
+            selected = i;
         }
     }
+    return selected;
+}
+
+// A single old viewer cursor can be upgraded without dropping any legacy
+// bookmarks. Leave mixed or unrecognized files entirely alone.
+void readLegacy(const QByteArray &data, Publication &book)
+{
+    if (!data.startsWith("calibre_current_page_bookmark") || data.size() > 4096) return;
+    const auto line = QString::fromUtf8(data.trimmed());
+    if (line.contains('\n') || line.contains('\r')) return;
+    const auto fields = line.split("*|!|?|*");
+    if (fields.size() != 3 || fields[0] != "calibre_current_page_bookmark") {
+        static const QRegularExpression selector(R"(^calibre_current_page_bookmark\^\d+#.+\|[\d.]+$)");
+        book.legacyProgress = selector.match(line).hasMatch();
+        return;
+    }
+    bool ok;
+    const int spine = fields[1].toInt(&ok);
+    if (!ok || spine < 0 || spine >= book.spine.size()) return;
+    if (!fields[2].startsWith("/2")) {
+        const double fraction = fields[2].toDouble(&ok);
+        book.legacyProgress = ok && fraction >= 0 && fraction <= 1;
+        return;
+    }
+    book.legacyProgress = true;
+    book.locator = QString("epubcfi(/%1%2)").arg(2*(spine+1)).arg(fields[2]);
+    book.timestamp = "1970-01-01T00:00:00Z";
 }
 }
 
 Publication calibreAnnotations(const QByteArray &json)
 {
     Publication book;
-    readProgress("encoding=json+base64:" + json.toBase64(),book);
+    readProgress(QJsonDocument::fromJson(json).array(),book);
     return book;
 }
 
@@ -180,7 +216,8 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
                 book.cover = member(archive.get(), path, 32 * 1024 * 1024);
         }
     } else {
-        readProgress(member(archive.get(), "META-INF/calibre_bookmarks.txt"), book);
+        const auto data = member(archive.get(),bookmarks);
+        if (readProgress(annotations(data),book) < 0 && withSpine) readLegacy(data,book);
     }
     return book;
 }
@@ -193,57 +230,162 @@ QString readingText(QStringView source)
     return result;
 }
 
+TextAnchor TextAnchor::at(QStringView text, int section, int offset)
+{
+    if (section < 1 || offset < 0 || offset > text.size()) return {};
+    return {text.left(offset).right(120).toString(),text.sliced(offset).left(120).toString(),section,offset};
+}
+
+// Both directions use the same passage test. A publisher can hide text from
+// the renderer, so a rendered character count alone is not a DOM offset.
+int TextAnchor::resolve(QStringView text) const
+{
+    if (offset < 0) return -1;
+    for (int width : {120,48,16}) {
+        const auto left = before.right(width);
+        const auto needle = left + after.left(width);
+        if (needle.isEmpty()) return text.isEmpty() ? 0 : -1;
+        const int start = offset - int(left.size());
+        if (start >= 0 && text.mid(start,needle.size()) == needle) return offset;
+        if (needle.size() < 16) continue;
+        const auto found = text.indexOf(needle);
+        if (found >= 0 && text.indexOf(needle,found+1) < 0) return int(found + left.size());
+    }
+    return -1;
+}
+
+namespace {
+// CFI element steps are even. Text between two elements has the intervening
+// odd step, even when XML splits it across entity or CDATA boundaries.
+template<class Visit>
+bool visitBody(const QByteArray &data, Visit visit)
+{
+    QXmlStreamReader xml(data);
+    struct Element { QString path; int children = 0, offset = 0; };
+    QList<Element> elements;
+    int size = 0;
+    bool body = false;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isStartElement()) {
+            if (elements.size() > 128) return false;
+            QString node;
+            if (!elements.isEmpty()) {
+                auto &parent = elements.last();
+                parent.offset = 0;
+                node = parent.path + "/" + QString::number(2 * ++parent.children);
+            }
+            if (elements.size() == 1 && xml.name() == u"body") {
+                body = true;
+                node = "/4"; // The HTML DOM always has a head.
+            }
+            elements.append(Element{node});
+        } else if (xml.isEndElement() && !elements.isEmpty()) {
+            elements.removeLast();
+        } else if (xml.isCharacters() && !elements.isEmpty() && elements.last().path.startsWith("/4")) {
+            auto &parent = elements.last();
+            size += xml.text().size();
+            if (size > 8*1024*1024) return false;
+            visit(parent.path + "/" + QString::number(2*parent.children + 1),parent.offset,xml.text());
+            parent.offset += xml.text().size();
+        }
+    }
+    return body && !xml.hasError();
+}
+
+QString calibrePoint(const QByteArray &data, const TextAnchor &point)
+{
+    QString text;
+    if (!visitBody(data,[&](const QString &, int, QStringView run) { text += readingText(run); })) return {};
+    int remaining = point.resolve(text);
+    if (remaining < 0) return {};
+    const auto prefix = QString("epubcfi(/%1/2").arg(2*point.section);
+    if (text.isEmpty()) return prefix + "/4@0:" + QString::number(point.vertical,'g',9) + ")";
+    QString result;
+    visitBody(data,[&](const QString &node, int base, QStringView run) {
+        if (!result.isEmpty()) return;
+        for (int i = 0; i < run.size(); ++i) {
+            if (run[i].isLetterOrNumber() && remaining-- == 0) {
+                result = prefix + node + ":" + QString::number(base+i) + ")";
+                return;
+            }
+        }
+    });
+    return result;
+}
+
+bool replaceMember(zip_t *archive, zip_int64_t index, const QByteArray &data)
+{
+    auto *source = zip_source_buffer(archive,data.constData(),data.size(),0);
+    if (!source) return false;
+    if (zip_file_replace(archive,index,source,0) == 0) return true;
+    zip_source_free(source);
+    return false;
+}
+}
+
 TextAnchor epubAnchor(const QString &path, const Publication &book, QString cfi)
 {
     if (cfi.size() > 2048 || cfi.contains('^')) return {};
     static const QRegularExpression assertion(R"(\[[^\[\]]*\])");
     static const QRegularExpression point(R"(^epubcfi\(/6/(\d+)!((?:/\d+)+):(\d+)\)$)");
-    // Calibre stores a flattened spine step followed by the HTML root.
-    // Standard package CFIs instead cross the itemref with an indirection.
-    static const QRegularExpression calibre(R"(^epubcfi\(/(\d+)/2((?:/\d+)+):(\d+)\)$)");
-    auto match = point.match(cfi.remove(assertion));
+    static const QRegularExpression calibre(R"(^epubcfi\(/(\d+)/2((?:/\d+)+)(?::(\d+))?\)$)");
+    static const QRegularExpression plate(R"(^epubcfi\(/(\d+)/2/4@0:(\d+(?:\.\d+)?)\)$)");
+    cfi.remove(assertion);
+    const auto image = plate.match(cfi);
+    if (image.hasMatch()) {
+        const int step = image.captured(1).toInt();
+        const double vertical = image.captured(2).toDouble();
+        if (step < 2 || step % 2 || step/2 > book.spine.size() || vertical > 100) return {};
+        return {{},{},step/2,0,vertical};
+    }
+    auto match = point.match(cfi);
     if (!match.hasMatch()) match = calibre.match(cfi);
     if (!match.hasMatch()) return {};
     const int step = match.captured(1).toInt();
     if (step < 2 || step % 2 || step/2 > book.spine.size()) return {};
     const QString target = match.captured(2);
+    if (target == "/4" && !match.hasCaptured(3)) return {{},{},step/2,0};
     bool ok;
     const auto offset = match.captured(3).toInt(&ok);
     if (!ok) return {};
     const QString file = book.spine.at(step/2-1);
     Archive archive(zip_open(QFile::encodeName(path),ZIP_RDONLY,nullptr),zip_discard);
     if (!archive || file.isEmpty()) return {};
-    QXmlStreamReader xml(member(archive.get(),file));
-    struct Element { QString path; int children = 0; };
-    QList<Element> elements;
-    QString contents;
-    qsizetype cursor = -1;
-    int matched = 0;
-    while (!xml.atEnd()) {
-        xml.readNext();
-        if (xml.isStartElement()) {
-            if (elements.size() > 128) return {};
-            QString node;
-            if (!elements.isEmpty()) {
-                auto &parent = elements.last();
-                node = parent.path + "/" + QString::number(2 * ++parent.children);
-            }
-            elements.append(Element{node});
-        } else if (xml.isEndElement() && !elements.isEmpty()) {
-            elements.removeLast();
-        } else if (xml.isCharacters() && !elements.isEmpty() && elements.last().path.startsWith("/4")) {
-            const auto &parent = elements.last();
-            if (parent.path + "/" + QString::number(2*parent.children + 1) == target) {
-                if (cursor < 0) cursor = contents.size() + offset;
-                matched += xml.text().size();
-            }
-            contents += xml.text();
-            if (contents.size() > 8*1024*1024) return {};
-        }
-    }
-    if (xml.hasError() || cursor < 0 || offset > matched) return {};
-    return {readingText(QStringView(contents).left(cursor).right(360)).right(160),
-            readingText(QStringView(contents).sliced(cursor).left(360)).left(160),step/2};
+    QString text;
+    int cursor = -1;
+    const bool valid = visitBody(member(archive.get(),file),[&](const QString &node, int base, QStringView run) {
+        if (target == node && offset >= base && offset-base <= run.size())
+            cursor = int(text.size() + readingText(run.left(offset-base)).size());
+        text += readingText(run);
+    });
+    return valid ? TextAnchor::at(text,step/2,cursor) : TextAnchor{};
+}
+
+bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QString &timestamp)
+{
+    auto book = readEpub(copy,false,true);
+    if (point.section < 1 || point.section > book.spine.size()) return false;
+    Archive archive(zip_open(QFile::encodeName(copy),ZIP_CHECKCONS,nullptr),zip_discard);
+    if (!archive || zip_name_locate(archive.get(),"META-INF/signatures.xml",0) >= 0) return false;
+    const auto index = zip_name_locate(archive.get(),bookmarks,0);
+    auto rows = annotations(member(archive.get(),bookmarks));
+    if (book.legacyProgress)
+        rows.append(QJsonObject{{"type","last-read"},{"pos_type","epubcfi"}});
+    const int selected = book.legacyProgress ? 0 : readProgress(rows,book);
+    if (index < 0 || selected < 0) return false;
+    const auto cfi = calibrePoint(member(archive.get(),book.spine[point.section-1]),point);
+    if (cfi.isEmpty()) return false;
+    auto row = rows.at(selected).toObject();
+    row["pos"] = cfi;
+    row["timestamp"] = timestamp;
+    rows[selected] = row;
+    const auto encoded = QJsonDocument(rows).toJson(QJsonDocument::Compact).toBase64();
+    QByteArray data = marker;
+    for (int i = 0; i < encoded.size(); i += 80) data += '\n' + encoded.mid(i,80);
+    if (data.size() > 8*1024*1024 || !replaceMember(archive.get(),index,data) || zip_close(archive.get())) return false;
+    archive.release();
+    return true;
 }
 
 QJsonObject epubInventory(const QString &path)

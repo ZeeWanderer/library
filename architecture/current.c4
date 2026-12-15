@@ -101,7 +101,7 @@ model {
     }
     loose = data 'Loose local ebooks'
     looseState = data 'Reader state per file digest' {
-      description 'Private cursor, timestamp, bookmarks and notes under the library configuration directory. Identical bytes keep the same state after a rename. No catalog is opened.'
+      description 'Private cursor, timestamp, bookmarks and notes under the library configuration directory. Identical bytes keep the same state after a rename. Carry this state to the new digest after a Reader position update. No catalog is opened.'
     }
     bookWindow = component 'Library Reader process' {
       metadata { source 'src/ReaderWindow.qml' controls 'src/ReaderControls.qml' themes 'src/ReaderThemes.qml' menu 'src/ActionPopover.qml' surface 'src/readersurface.cpp' surfaceHeader 'src/readersurface.h' shader 'resources/reader/page-turn.frag' tests 'tests/shelf' }
@@ -109,7 +109,7 @@ model {
     }
     pagination = component 'Page cache and reading position' {
       metadata { source 'src/reader.cpp' header 'src/reader.h' index 'src/readerindex.cpp' api 'src/rendering.cppm' tests 'tests/shelf' }
-      description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Reuse the text index when only display density changes. Keep the original file untouched.'
+      description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Reuse the text index when only display density changes. Managed progress stays in the catalog. On close, save the last committed passage to a standalone EPUB only when the file already has Calibre progress.'
     }
     renderer = component 'Document render thread' {
       metadata { source 'src/readerrenderer.cpp' api 'src/rendering.cppm' client 'src/readerprocess.cpp' tests 'tests/shelf/concurrent.cpp' }
@@ -135,7 +135,8 @@ model {
     bookWindow -> pagination 'Request pages, search text, navigate contents and reflow around a stable passage'
     pagination -> core 'Save progress and marks in short identity-checked transactions without changing shelf generation or work revisions'
     pagination -> calibre.annotations 'Compare the matching viewer record on EPUB open'
-    pagination -> epub 'Read layout, direction and the text around a Calibre point locator'
+    pagination -> epub 'Map Calibre positions to and from a passage in the spine document'
+    epub -> loose 'Update an existing Calibre position on a private copy and atomically replace the unchanged writable source. Preserve unrelated annotations.'
     pagination -> renderer 'Queue the visible spread, then bounded lookahead'
     renderer -> engine 'Launch the sibling binary and exchange bounded, versioned requests and replies over private pipes'
     build -> engine 'Build the pinned vcpkg overlay and link the native engine into Release and Debug workers'

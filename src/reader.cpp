@@ -14,10 +14,14 @@
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QScopeGuard>
 #include <algorithm>
+#include <cstdio>
 #include <stdexcept>
+#include <sys/stat.h>
+#include <unistd.h>
 
 import library.catalog;
 import library.epub;
@@ -29,7 +33,7 @@ struct Batch {
     QHash<int,QImage> pages;
     int total = 0, resume = 1;
     PageLayout layout;
-    bool preview = false;
+    bool preview = false, embeddedProgress = false;
     bool rtl = false, single = false, fixed = false;
     QString error, cursor, localState, title, author;
     ManagedFile managed;
@@ -71,7 +75,7 @@ QThreadPool *statePool()
 
 // A loose book has no catalog. Key its private annotations by the exact
 // content so moving a file retains progress and replacing it cannot inherit it.
-QString looseState(const QString &path, const std::atomic_bool &stop)
+QString looseState(const QString &path, const QString &directory, const std::atomic_bool &stop)
 {
     QFile source(path);
     if (!QFileInfo(path).isFile() || !source.open(QIODevice::ReadOnly))
@@ -83,18 +87,46 @@ QString looseState(const QString &path, const std::atomic_bool &stop)
         if (bytes.isEmpty()) throw std::runtime_error("Could not read the entire ebook.");
         digest.addData(bytes);
     }
-    return QFileInfo(QSettings().fileName()).absolutePath()+"/reader/"+digest.result().toHex()+".ini";
+    return directory+"/"+digest.result().toHex()+".ini";
 }
 
-void saveLoose(const QString &file, const QString &key, const QVariant &value)
+void saveLoose(const QString &file, const QString &key, const QVariant &value, const QString &timestamp = {})
 {
     QSettings settings(file,QSettings::IniFormat);
     settings.setValue(key,value);
-    if (key == "location")
-        settings.setValue("timestamp",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    if (!timestamp.isEmpty()) settings.setValue("timestamp",timestamp);
     settings.sync();
     if (settings.status() != QSettings::NoError)
         throw std::runtime_error("Could not save local reader data.");
+}
+
+// Only at close, after the ordered local saves. Never race the renderer
+// against its own source changing or rewrite a large archive per page turn.
+void saveEmbedded(const QString &source, const QString &state, const TextAnchor &point, const QString &timestamp)
+{
+    const QFileInfo file(QFileInfo(source).canonicalFilePath());
+    if (!file.isFile() || !file.isWritable()) return;
+    // Even a different, unconfigured Library's managed copy is private.
+    if (!QUuid(file.completeBaseName()).isNull() &&
+        file.absolutePath().endsWith("/books/" + file.completeBaseName().left(2))) return;
+    const auto target = QFile::encodeName(file.filePath());
+    struct stat original{}, now{};
+    if (::lstat(target,&original) || !S_ISREG(original.st_mode) || original.st_nlink != 1) return;
+    QTemporaryDir stage(file.absolutePath()+"/.reader-XXXXXX");
+    const auto copy = stage.filePath("book.epub");
+    const auto directory = QFileInfo(state).absolutePath();
+    if (!stage.isValid() || !QFile::copy(file.filePath(),copy) ||
+        looseState(copy,directory,false) != state || !updateEpubPosition(copy,point,timestamp)) return;
+    // A new byte digest must keep private notes and the exact reflow cursor.
+    const auto next = looseState(copy,directory,false);
+    QFile staged(copy);
+    if (!staged.open(QIODevice::ReadOnly) || ::fsync(staged.handle()) || !QFile::copy(state,next)) return;
+    if (::lstat(target,&now) || now.st_dev != original.st_dev || now.st_ino != original.st_ino ||
+        now.st_ctim.tv_sec != original.st_ctim.tv_sec || now.st_ctim.tv_nsec != original.st_ctim.tv_nsec ||
+        ::rename(QFile::encodeName(copy),target)) {
+        QFile::remove(next);
+        qWarning("Could not publish the updated EPUB. Progress is saved locally.");
+    }
 }
 
 void prefer(Catalog::Position &saved, const Publication &book)
@@ -136,6 +168,7 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
             result.fixed = book.fixedLayout;
             result.single = book.singlePages;
             if (initial) {
+                result.embeddedProgress = !book.locator.isEmpty() || book.legacyProgress;
                 prefer(saved,book);
                 checkViewer(path,saved);
                 if (saved.locator.startsWith("epubcfi(")) anchor = epubAnchor(path,book,saved.locator);
@@ -166,12 +199,16 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
             result.resume = index.pageAt(saved.locator);
             if (result.resume > 0 && (saved.locator.startsWith("text-v1:") || saved.locator.startsWith("text-v2:")))
                 result.cursor = saved.locator;
-            const QString needle = anchor.before + anchor.after;
             const auto range = index.sectionText(anchor.section);
-            const auto pos = needle.size() >= 24 ? range.indexOf(needle) : -1;
-            if (pos >= 0 && range.indexOf(needle,pos+1) < 0) {
+            const auto pos = anchor.resolve(range);
+            if (anchor.section > 0 && anchor.section <= index.spinePages.size() && anchor.before.isEmpty()
+                && anchor.after.isEmpty()) {
+                const int first = index.spinePages[anchor.section-1];
+                const int count = index.spinePages.value(anchor.section,result.total+1)-first;
+                result.resume = first + std::min(count-1,qRound(anchor.vertical*count/100));
+            } else if (pos >= 0 && !range.isEmpty()) {
                 const auto base = range.data() - index.text.constData();
-                const int cursor = int(base + pos + anchor.before.size()) - int(anchor.after.isEmpty());
+                const int cursor = int(base) + std::min(pos,int(range.size())-1);
                 result.resume = index.pageFor(cursor);
                 result.cursor = index.location(result.resume,cursor-index.starts[result.resume-1]);
             }
@@ -199,9 +236,19 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
 
 ReaderDocument::~ReaderDocument()
 {
+    flushProgress();
     *stopped = true;
     searchStop.request_stop();
     if (worker) worker->thread()->quit();
+}
+
+void ReaderDocument::flushProgress()
+{
+    if (!pendingExport) return;
+    statePool()->start([task = std::exchange(pendingExport,{})] {
+        try { task(); }
+        catch (const std::exception &error) { qWarning("EPUB position stayed local: %s",error.what()); }
+    });
 }
 
 void ReaderDocument::open(const QString &source, const QString &id,
@@ -212,6 +259,7 @@ void ReaderDocument::open(const QString &source, const QString &id,
     fileId = id;
     root = libraryRoot;
     libraryId = expectedId;
+    connect(qApp,&QCoreApplication::aboutToQuit,this,&ReaderDocument::flushProgress);
     prepare();
 }
 
@@ -323,8 +371,28 @@ void ReaderDocument::settle(int page)
     if (!ready(page,1)) return;
     current = page;
     cursor = pendingLocation.isEmpty() ? index.location(current) : std::exchange(pendingLocation,{});
-    write([root=root,libraryId=libraryId,id=fileId,location=cursor,file=localState] {
-        if (!file.isEmpty()) return saveLoose(file,"location",location);
+    const auto timestamp = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    if (embeddedProgress && !localState.isEmpty()) {
+        pendingExport = {};
+        const auto parts = cursor.split(':');
+        if (parts.size() == 7 && parts.first() == "text-v2") {
+            const int section = parts[1].toInt();
+            if (section > 0 && section <= index.spinePages.size()) {
+                const auto range = index.sectionText(section);
+                auto point = TextAnchor::at(range,section,parts[2].toInt());
+                if (range.isEmpty()) {
+                    const int first = index.spinePages[section-1];
+                    const int count = index.spinePages.value(section,total+1)-first;
+                    point.vertical = 100.0 * (page-first) / count;
+                }
+                pendingExport = [path=path,state=localState,point,timestamp] {
+                    saveEmbedded(path,state,point,timestamp);
+                };
+            }
+        }
+    }
+    write([root=root,libraryId=libraryId,id=fileId,location=cursor,file=localState,timestamp] {
+        if (!file.isEmpty()) return saveLoose(file,"location",location,timestamp);
         Catalog(root,Catalog::Access::Desktop,libraryId).saveLocation(id,location);
     });
     emit pagesChanged();
@@ -426,6 +494,7 @@ void ReaderDocument::prepare()
                 if (initial) {
                     annotations = batch.marks;
                     localState = batch.localState;
+                    embeddedProgress = batch.embeddedProgress;
                     if (!batch.managed.root.isEmpty()) {
                         root = batch.managed.root;
                         libraryId = batch.managed.libraryId;
@@ -471,7 +540,7 @@ void ReaderDocument::prepare()
                 const auto ext = QFileInfo(path).suffix().toLower();
                 if (ext != "epub" && ext != "fb2" && ext != "mobi" && ext != "prc")
                     throw std::runtime_error("Choose an EPUB, FB2 or MOBI book.");
-                local = looseState(path,*stop);
+                local = looseState(path,QFileInfo(QSettings().fileName()).absolutePath()+"/reader",*stop);
                 if (*stop) return;
                 QSettings settings(local,QSettings::IniFormat);
                 saved = {settings.value("location").toString(),settings.value("timestamp").toString()};

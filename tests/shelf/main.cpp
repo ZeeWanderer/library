@@ -35,6 +35,7 @@
 #include <stop_token>
 
 import library.catalog;
+import library.epub;
 import library.rendering;
 
 static QQuickItem *visibleControl(QQuickItem *item, const QString &name)
@@ -739,7 +740,7 @@ private slots:
         QVERIFY(originalBook.open(QIODevice::ReadOnly) && managed.open(QIODevice::ReadOnly));
         QCOMPARE(managed.readAll(),originalBook.readAll());
 
-        // Opening a loose file must not import it or write into its EPUB.
+        // An EPUB without embedded progress stays byte-identical.
         const auto loose = temp.filePath("Loose #1 & 50%.epub");
         writeNovel(loose,false,7);
         QFile raw(loose);
@@ -752,6 +753,19 @@ private slots:
         QVERIFY(raw.open(QIODevice::ReadOnly));
         QCOMPARE(raw.readAll(),bytes);
         QVERIFY(read("movedBook",renamed,false));
+        // A pre-existing Calibre position travels with a loose EPUB. A
+        // local bookmark follows its new digest but never enters the book.
+        QVERIFY(read("rightToLeft",other,false));
+        const auto updated = readEpub(other);
+        QCOMPARE(updated.locator,"epubcfi(/8/2/4/2/1:0)");
+        QVERIFY(updated.timestamp > "2025-01-01T12:30:00Z");
+        QVERIFY(read("portableResume",other,false));
+        QCOMPARE(readEpub(other).timestamp,updated.timestamp);
+        const auto replaced = temp.filePath("Concurrent.epub");
+        writeNovel(replaced,true,6);
+        QVERIFY(read("replaceWhileReading",replaced,false));
+        QCOMPARE(readEpub(replaced,false,true).spine.size(),7);
+        QCOMPARE(readEpub(replaced).locator,"epubcfi(/6/2/4/4/1:21)");
         const auto novel = temp.filePath("Passages.epub");
         writeNovel(novel,false,3,40);
         QVERIFY(read("passage",novel,false));
@@ -2297,6 +2311,24 @@ private slots:
         QCOMPARE(target(),0);
         QTest::keyClick(view,Qt::Key_Right);
         QTRY_COMPARE(first(),4);
+        if (book.value("fileId").toString().isEmpty())
+            view->findChild<ReaderDocument *>()->mark(4,"note","Local only");
+    }
+
+    void portableResume()
+    {
+        QCOMPARE(first(),4);
+        QCOMPARE(view->findChild<ReaderDocument *>()->marks().size(),1);
+    }
+
+    void replaceWhileReading()
+    {
+        QCOMPARE(first(),3);
+        QTest::keyClick(view,Qt::Key_Left);
+        QTRY_COMPARE(first(),4);
+        const auto path = book.value("path").toString();
+        QVERIFY(QFile::rename(path,path+".old"));
+        writeNovel(path,true,7);
     }
 
     void looseBook()
@@ -2482,7 +2514,12 @@ int main(int argc, char **argv)
         ReaderTest reader;
         reader.qml = app.arguments().at(2);
         reader.book = QJsonDocument::fromJson(argv[4]).object().toVariantMap();
-        return QTest::qExec(&reader,QStringList{app.arguments().first(),app.arguments().at(3)});
+        const int status = QTest::qExec(&reader,QStringList{app.arguments().first(),app.arguments().at(3)});
+        // Exercise production shutdown, including the aboutToQuit state
+        // drain. qExec by itself never enters the application event loop.
+        QTimer::singleShot(0,&app,&QCoreApplication::quit);
+        app.exec();
+        return status;
     }
     if (argc == 3 && QByteArrayView(argv[1]) == "--managed-reader") {
         // Close independently after the parent hides the shelf.

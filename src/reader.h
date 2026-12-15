@@ -67,7 +67,10 @@ signals:
     void chosen(QString path);
 private:
     void prepare();
+    void flushProgress();
     void write(std::function<void()> task);
+    std::function<void()> pendingExport;
+    bool embeddedProgress = false;
     ReaderRenderer *worker = nullptr;
     PageLayout wanted, layout;
     QSize openingSingle;
