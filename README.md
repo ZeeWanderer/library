@@ -24,3 +24,7 @@ make run
 ```
 
 `make` builds release and debug binaries in `bin/`. `make desktop` registers this checkout with KDE. `make install` installs the release and its Qt runtime under `~/.local`.
+
+## License
+
+Library’s original code and artwork are available under the [MIT License](LICENSE). The [wood textures](resources/wood/credits.txt), third-party dependencies, and book covers and excerpts shown in screenshots retain their respective licenses or copyrights.
