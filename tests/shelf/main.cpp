@@ -21,6 +21,7 @@
 #include <QQuickWindow>
 #include <QQuickTextureFactory>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
@@ -772,6 +773,10 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().front());
         QVERIFY(window && QTest::qWaitForWindowExposed(window));
         QVERIFY(window->flags().testFlag(Qt::FramelessWindowHint));
+        const auto area = window->screen()->availableGeometry().size();
+        const auto factor = std::min({2., area.width()*0.90/1036, area.height()*0.81/838});
+        const auto opening = QSize(1036,838)*factor;
+        QCOMPARE(window->size(),opening.expandedTo(window->minimumSize()));
         auto *bar = window->findChild<QQuickItem *>("titleBar");
         auto *shelves = window->findChild<QQuickItem *>("bookshelf");
         auto *grid = window->findChild<QQuickItem *>("shelfGrid");

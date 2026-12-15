@@ -14,8 +14,16 @@ ApplicationWindow {
     property bool restoreMaximized: false
     readonly property string currentSection: shelf.selectedSection
     flags: Qt.Window | Qt.FramelessWindowHint
-    width: Math.min(1024 + 2 * frame.thickness, Screen.desktopAvailableWidth)
-    height: Math.min(812 + frame.thickness + shelves.endClearance, Screen.desktopAvailableHeight)
+    // Match Reader's opening limits in KDE logical pixels. Set the size once
+    // so later screen changes cannot overwrite a manually resized window.
+    Component.onCompleted: {
+        const baseWidth = 1024 + 2 * frame.thickness
+        const baseHeight = 812 + frame.thickness + shelves.endClearance
+        const scale = Math.min(2, 0.90 * Math.min(Screen.width, Screen.desktopAvailableWidth) / baseWidth,
+                                0.81 * Math.min(Screen.height, Screen.desktopAvailableHeight) / baseHeight)
+        width = Math.max(minimumWidth, Math.round(baseWidth * scale))
+        height = Math.max(minimumHeight, Math.round(baseHeight * scale))
+    }
     minimumWidth: Math.ceil((640 + 2 * frame.thickness) * interfaceScale)
     minimumHeight: Math.ceil(400 * interfaceScale)
     title: caption
