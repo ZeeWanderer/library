@@ -1,18 +1,26 @@
-#include "booksources.h"
+module;
 
 #include <QCache>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QUrl>
 #include <QUrlQuery>
+#include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <stdexcept>
+#include <stop_token>
+
+module library.booksources;
+import library.coverimage;
 
 namespace {
 constexpr int pageSize = 6;

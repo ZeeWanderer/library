@@ -1,10 +1,11 @@
 #pragma once
 
-#include "catalog.h"
 #include <QCache>
 #include <QMutex>
 #include <QQuickAsyncImageProvider>
 #include <QThreadPool>
+
+import library.catalog;
 
 class CoverResponse;
 

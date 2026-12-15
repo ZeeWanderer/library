@@ -14,7 +14,7 @@ Read EPUB, FB2, and MOBI books from the shelf or open files directly. Turn pages
 
 ## Build on Linux
 
-You’ll need GNU Make, CMake 3.28+, Ninja 1.11+, Clang with matching `clang-scan-deps`, and OpenGL and Vulkan development files.
+You’ll need GNU Make, CMake 3.28+, Ninja 1.11+, a C++23-capable Clang with matching `clang-scan-deps`, and OpenGL and Vulkan development files.
 
 Bootstrap [vcpkg](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-bash). Its [MuPDF overlay](ports/libmupdf) pins 1.28.7 with hyphenation and ICC color management. The build places the native `library-render` worker beside the app.
 

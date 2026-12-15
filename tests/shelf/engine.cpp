@@ -1,9 +1,12 @@
-#include "readerprocess.h"
 #include "../epub_fixture.h"
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QImage>
 #include <QTemporaryDir>
+#include <atomic>
+
+import library.rendering;
 
 class EngineTest final : public QObject {
     Q_OBJECT

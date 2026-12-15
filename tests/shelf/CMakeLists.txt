@@ -1,6 +1,7 @@
 find_package(Qt6 REQUIRED COMPONENTS Test GuiPrivate)
+set_source_files_properties(main.cpp chooser.cpp concurrent.cpp engine.cpp PROPERTIES CXX_SCAN_FOR_MODULES ON)
 qt_add_executable(shelf-test main.cpp)
-target_link_libraries(shelf-test PRIVATE library_shelf library_core Qt6::Test Qt6::GuiPrivate)
+target_link_libraries(shelf-test PRIVATE library_shelf library_reader library_core Qt6::Test Qt6::GuiPrivate)
 add_test(NAME shelf COMMAND shelf-test "${PROJECT_SOURCE_DIR}/src/Main.qml")
 # Allow for the complete set of catalog writes, reader checks and Wayland
 # captures on slower storage. QtTest still times each interaction separately.
@@ -13,7 +14,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME chooser COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:chooser-test>)
 
     qt_add_executable(concurrent-test concurrent.cpp)
-    target_link_libraries(concurrent-test PRIVATE library_shelf library_core Qt6::Test)
+    target_link_libraries(concurrent-test PRIVATE library_shelf library_reader library_core Qt6::Test)
     add_dependencies(concurrent-test library)
     qt_add_executable(engine-test engine.cpp)
     target_link_libraries(engine-test PRIVATE library_reader library_core Qt6::Test)

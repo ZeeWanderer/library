@@ -1,11 +1,16 @@
-#include "readerprocess.h"
-#include "readerwire.h"
+module;
 
+#include "readerwire.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QImage>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QtEndian>
+#include <atomic>
 #include <stdexcept>
+
+module library.rendering;
 
 namespace {
 void require(bool ok)

@@ -1,8 +1,14 @@
-#include "readerindex.h"
+module;
 
 #include <QRegularExpression>
+#include <QStringList>
+#include <QVariantList>
 #include <algorithm>
+#include <atomic>
+#include <stop_token>
+#include <utility>
 
+module library.rendering;
 import library.epub;
 
 void ReadingIndex::finish(const std::atomic_bool &stop)

@@ -1,8 +1,8 @@
-#include "catalog.h"
+module;
 
 #include <QCryptographicHash>
 #include <QDateTime>
-#include <QTimeZone>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -12,12 +12,18 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QSqlDatabase>
 #include <QSqlError>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QTimeZone>
 #include <QUrl>
 #include <QUuid>
+#include <QVariant>
 #include <algorithm>
+#include <functional>
+#include <optional>
 #include <stdexcept>
 #ifdef Q_OS_UNIX
 #include <fcntl.h>
@@ -25,6 +31,8 @@
 #include <unistd.h>
 #endif
 
+module library.catalog;
+import library.coverimage;
 import library.epub;
 
 namespace {

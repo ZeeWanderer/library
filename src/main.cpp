@@ -1,6 +1,8 @@
 #include "shelf.h"
 #include "desktopinstance.h"
 #include "readerlaunch.h"
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QJsonDocument>
@@ -9,6 +11,7 @@
 #include <QQuickWindow>
 #include <QSettings>
 
+import library.catalog;
 import library.mcp;
 
 int main(int argc, char **argv)

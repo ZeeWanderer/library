@@ -1,6 +1,8 @@
 #include "covers.h"
 
 #include <QBuffer>
+#include <QDir>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QQuickTextureFactory>

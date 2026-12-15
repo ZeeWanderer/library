@@ -1,7 +1,8 @@
 #include "booklookup.h"
-#include "booksources.h"
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
+
+import library.booksources;
 
 void BookLookup::cancel()
 {

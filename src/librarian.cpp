@@ -1,15 +1,20 @@
-#include "catalog.h"
+module;
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QSaveFile>
 #include <stdexcept>
 #ifdef Q_OS_UNIX
 #include <sys/file.h>
 #endif
+
+module library.catalog;
 
 namespace {
 QByteArray digest(const QByteArray &body)

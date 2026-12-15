@@ -29,7 +29,7 @@ cat >CMakePresets.json <<'JSON'
   "configurePresets": [{
     "name":"linux","generator":"Ninja Multi-Config","binaryDir":"${sourceDir}/build/linux",
     "environment":{"QT_ROOT_DIR":"${sourceDir}/stale-preset-kit"},
-    "cacheVariables":{"CMAKE_CONFIGURATION_TYPES":"Release;Debug","CMAKE_CROSS_CONFIGS":"all",
+    "cacheVariables":{"CMAKE_CONFIGURATION_TYPES":"Release;Debug",
                       "CMAKE_PREFIX_PATH":"$penv{QT_ROOT_DIR}"}
   }],
   "buildPresets": [{"name":"linux","configurePreset":"linux"}]

@@ -1,8 +1,8 @@
-#include "catalog.h"
 #include "session.h"
-#include "booksources.h"
 #include "../epub_fixture.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QImage>
 #include <QBuffer>
@@ -12,6 +12,10 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+
+import library.booksources;
+import library.catalog;
+import library.coverimage;
 
 class McpTest final : public QObject {
     Q_OBJECT

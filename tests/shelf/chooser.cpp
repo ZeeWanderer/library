@@ -14,6 +14,8 @@
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 
+import library.catalog;
+
 // Run on a private session bus. No real desktop handler sees the fixture.
 class Portal final : public QObject, protected QDBusContext {
     Q_OBJECT

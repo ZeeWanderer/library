@@ -1,13 +1,15 @@
-#pragma once
+module;
 
 #include <QByteArray>
 #include <QJsonObject>
 #include <QSize>
 #include <QString>
 
+export module library.coverimage;
+
 // Validated before opening a catalog transaction. Keep exactly the bytes
 // that were previewed, even if the source later changes or disappears.
-class CoverImage {
+export class CoverImage {
 public:
     static constexpr int maxBytes = 24 * 1024 * 1024;
     static CoverImage fromFile(const QString &path);

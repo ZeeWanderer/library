@@ -1,10 +1,16 @@
-#include "coverimage.h"
+module;
 
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QImageReader>
+#include <QJsonObject>
+#include <QSize>
 #include <stdexcept>
+
+module library.coverimage;
 
 CoverImage CoverImage::fromFile(const QString &path)
 {

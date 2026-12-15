@@ -1,12 +1,19 @@
-#include "readerrenderer.h"
-#include "readerprocess.h"
-#include "readerwire.h"
+module;
 
+#include "readerwire.h"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFileInfo>
+#include <QImage>
+#include <QObject>
 #include <QThread>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <functional>
+#include <memory>
+
+module library.rendering;
 
 namespace {
 // Closing a view only requests cancellation. Join the process worker during

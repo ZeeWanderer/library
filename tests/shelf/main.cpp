@@ -2,14 +2,16 @@
 #include "readerlaunch.h"
 #include "reader.h"
 #include "wheelmotion.h"
-#include "curation.h"
 #include "../epub_fixture.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QEventLoopLocker>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -30,6 +32,10 @@
 #include <QTest>
 #include <QTimer>
 #include <qpa/qwindowsysteminterface.h>
+#include <stop_token>
+
+import library.catalog;
+import library.rendering;
 
 static QQuickItem *visibleControl(QQuickItem *item, const QString &name)
 {

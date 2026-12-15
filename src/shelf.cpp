@@ -1,12 +1,13 @@
 #include "shelf.h"
-#include "curation.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusUnixFileDescriptor>
+#include <QDir>
 #include <QFileInfo>
+#include <QJsonObject>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QProcess>
@@ -16,6 +17,7 @@
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
+#include <optional>
 
 Shelf::Shelf(Covers *covers) : covers(covers)
 {

@@ -1,15 +1,19 @@
-#pragma once
+module;
 
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QString>
 #include <QVariant>
 #include <functional>
 #include <optional>
-#include "coverimage.h"
 
-struct Import {
+export module library.catalog;
+import library.coverimage;
+
+export struct Import {
     QString source;
     QString section;
     // Explicit associations only. Never infer shared identity from the filename.
@@ -18,7 +22,7 @@ struct Import {
     int releaseRevision = 0;
 };
 
-struct Book {
+export struct Book {
     QString workId, editionId, fileId;
     QString title, author, section, path, locator;
     QString series, sequence, tags, originalPath, coverPath;
@@ -28,10 +32,10 @@ struct Book {
     QString originalCoverPath, originalCoverKey;
 };
 
-struct Collection { QString id, name; qint64 revision; };
+export struct Collection { QString id, name; qint64 revision; };
 
 // Each instance belongs to its calling thread. Keep connections out of QML.
-class Catalog final {
+export class Catalog final {
 public:
     static QString create(const QString &path);
     enum class Access { Desktop, ReadOnly, Curation };
@@ -88,4 +92,23 @@ private:
     const Access mode;
     QString libraryId;
     QString databaseIdentity;
+};
+
+// One local catalog per session. Each call checks identity on a fresh connection.
+export class Curation final {
+public:
+    Curation(const QString &directory, bool readOnly);
+    QJsonArray tools() const;
+    QJsonObject call(const QString &tool, const QJsonObject &args);
+    void stage(const CoverImage &image) { staged = image; }
+    QByteArray thumbnail() const { return staged.thumbnail(); }
+
+private:
+    QString root, libraryId;
+    bool readOnly;
+    CoverImage staged;
+    QJsonObject search(Catalog &catalog, const QJsonObject &args) const;
+    QJsonObject inspect(Catalog &catalog, const QString &id, const QJsonObject &args) const;
+    QJsonObject read(Catalog &catalog, const QString &tool, const QJsonObject &args) const;
+    QJsonObject change(Catalog &catalog, const QString &tool, const QJsonObject &args) const;
 };

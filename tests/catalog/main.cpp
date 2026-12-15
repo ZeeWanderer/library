@@ -1,15 +1,19 @@
-#include "catalog.h"
 #include "../epub_fixture.h"
 
 #include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 #include <cstdlib>
 
+import library.catalog;
 import library.epub;
 
 static Import releaseImport(const QString &source)

@@ -98,7 +98,7 @@ diff desktop 'Superseded in-place indexing design' {
 }
 
 diff managed 'Managed library and one current backup' {
-  description 'Linux first. One C++20 core shared by the Qt Quick and stdio entry points. Components are responsibilities in the local app. Import into a separate portable .library directory and prove recovery before cutover. The managed library design is accepted. Failure handling is proposed and awaits implementation.'
+  description 'Linux first. One C++23 core shared by the Qt Quick and stdio entry points. Components are responsibilities in the local app. Import into a separate portable .library directory and prove recovery before cutover. The managed library design is accepted. Failure handling is proposed and awaits implementation.'
   add {
     managed = system 'Managed library' {
       #accepted

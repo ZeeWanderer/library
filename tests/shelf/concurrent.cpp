@@ -6,6 +6,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusReply>
 #include <QGuiApplication>
+#include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
@@ -16,6 +17,8 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtConcurrent/QtConcurrentRun>
+
+import library.catalog;
 
 class ConcurrentTest final : public QObject {
     Q_OBJECT

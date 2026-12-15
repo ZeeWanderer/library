@@ -1,6 +1,4 @@
 #include "reader.h"
-#include "readerrenderer.h"
-#include "catalog.h"
 
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -21,6 +19,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+import library.catalog;
 import library.epub;
 
 namespace {

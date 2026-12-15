@@ -1,11 +1,12 @@
 #pragma once
 
-#include "coverimage.h"
 #include <QObject>
 #include <QUrl>
 #include <QVariantMap>
 #include <functional>
 #include <stop_token>
+
+import library.coverimage;
 
 // Editor-only transient state. An abandoned request cannot replace the
 // next editor's selection. Network and decoding work live off the GUI thread.

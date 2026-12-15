@@ -30,12 +30,15 @@ configure:
 	@mkdir -p "$(TMPDIR)" "$(XDG_CACHE_HOME)"
 	@bash tools/configure-linux "$(PRESET)" "$(BUILD_DIR)"
 
-# One Ninja invocation schedules shared Qt generators only once.
+# Cross-config builds duplicate C++ module map outputs in CMake 4.5.1.
+# Select each configuration in turn so shared Qt generators never race.
 build: configs := Release Debug
 release: configs := Release
 debug: configs := Debug
 build release debug: configure
-	cmake --build --preset "$(PRESET)" --parallel "$(JOBS)" --target $(addprefix library:,$(configs))
+	@for config in $(configs); do \
+		cmake --build --preset "$(PRESET)" --config "$$config" --parallel "$(JOBS)" --target library || exit $$?; \
+	done
 	@bash tools/publish-linux "$(BUILD_DIR)/bin" $(if $(filter Release,$(configs)),library-render library) $(if $(filter Debug,$(configs)),library-renderd libraryd)
 
 test: build

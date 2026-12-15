@@ -1,16 +1,25 @@
-#include "curation.h"
-#include "booksources.h"
+module;
+
 #include <QCryptographicHash>
 #include <QDate>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLockFile>
+#include <QSqlQuery>
 #include <QSqlRecord>
 #include <QUrl>
 #include <QUuid>
+#include <QVariant>
 #include <algorithm>
 #include <stdexcept>
 
+module library.catalog;
+import library.booksources;
+import library.coverimage;
 import library.epub;
 
 namespace {

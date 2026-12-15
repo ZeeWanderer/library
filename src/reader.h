@@ -1,15 +1,16 @@
 #pragma once
 
-#include "readerindex.h"
 #include <QImage>
 #include <QPointer>
 #include <QQuickItem>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <stop_token>
 
-class ReaderRenderer;
+import library.rendering;
 
 // Each window owns a small decoded neighborhood. A drag only samples
 // resident textures, never an archive, a worker or a newly laid-out chapter.

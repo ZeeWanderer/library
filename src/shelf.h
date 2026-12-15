@@ -1,6 +1,5 @@
 #pragma once
 
-#include "catalog.h"
 #include "booklookup.h"
 #include "covers.h"
 #include <QObject>
@@ -10,6 +9,8 @@
 #include <QThreadPool>
 #include <QUrl>
 #include <functional>
+
+import library.catalog;
 
 class Shelf final : public QObject {
     Q_OBJECT

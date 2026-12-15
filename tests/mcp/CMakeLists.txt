@@ -1,5 +1,6 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 qt_add_executable(mcp-test main.cpp)
+set_source_files_properties(main.cpp PROPERTIES CXX_SCAN_FOR_MODULES ON)
 target_link_libraries(mcp-test PRIVATE library_core Qt6::Test)
 add_dependencies(mcp-test library)
 add_test(NAME mcp COMMAND mcp-test "$<TARGET_FILE:library>")

@@ -3,8 +3,8 @@ model {
     #observed
     description 'Implemented desktop application. See the managed proposal for the intended catalog, reader, migration, curation and backup design.'
     build = component 'Make, CMake and Ninja' {
-      metadata { source 'Makefile' configure 'tools/configure-linux' qt 'tools/qt-linux' pin 'linux/qt.lock' publish 'tools/publish-linux' presets 'CMakePresets.json' }
-      description 'Make defaults to Clang and clang-scan-deps. On Linux x86-64 it verifies pinned Qt archives against linux/qt.lock and prepares the kit under .deps/qt. QT_ROOT_DIR selects an external kit. CMake requires the same exact version. Compiler, SDK, host tools and package inputs determine when to regenerate. Ninja Multi-Config shares Qt generators and Shader Tools across Release and Debug. Only the C++20 modules and importers need dependency scans. Make publishes regular executables from build/<preset>/bin to the checkout bin directory.'
+      metadata { source 'Makefile' targets 'src/CMakeLists.txt' configure 'tools/configure-linux' qt 'tools/qt-linux' pin 'linux/qt.lock' publish 'tools/publish-linux' presets 'CMakePresets.json' }
+      description 'Make uses C++23 and defaults to Clang with matching clang-scan-deps. On Linux x86-64 it verifies pinned Qt archives against linux/qt.lock and prepares the kit under .deps/qt. QT_ROOT_DIR selects an external kit. CMake requires the same exact version. Compiler, SDK, host tools and package inputs determine when to regenerate. Make selects Release and Debug in turn in the same Ninja Multi-Config build tree. Each configuration owns its C++ module maps. Scan native module targets, importers and their generated Qt adapters. Leave QML cache units unscanned. Make publishes regular executables from build/<preset>/bin to the checkout bin directory.'
     }
     launcher = component 'KDE development launcher' {
       metadata { source 'linux/library.desktop.in' reader 'linux/library-reader.desktop.in' }
@@ -18,19 +18,19 @@ model {
       description 'QQmlApplicationEngine loads Library.App. The Qt kit uses qmlcachegen for compiled bindings and bytecode. The separate QML type compiler is disabled.'
     }
     instances = component 'Window activation on the KDE session bus' {
-      metadata { source 'src/desktopinstance.cpp' tests 'tests/shelf/concurrent.cpp' }
+      metadata { source 'src/desktopinstance.cpp' header 'src/desktopinstance.h' tests 'tests/shelf/concurrent.cpp' }
       description 'Atomically claim one shelf per Wayland display and one reader per canonical file path at startup. If the standalone picker has already opened, resolve the canonical path and negotiate ownership on a worker. Route repeat requests to the owner with an optional one-use xdg activation token. Process exit releases the name. MCP runs independently.'
     }
     server = component 'Local stdio MCP' {
-      metadata { source 'src/mcp.cppm' tests 'tests/mcp' }
+      metadata { source 'src/mcp.cpp' api 'src/mcp.cppm' tests 'tests/mcp' }
       description 'The same executable runs without a display using --mcp [--read-only] [root]. Bind to one managed library. Six read tools in read-only mode, nine tools with editing enabled.'
     }
     curation = component 'Catalog queries and guarded edits' {
-      metadata { source 'src/curation.cpp' tests 'tests/mcp' }
+      metadata { source 'src/curation.cpp' api 'src/catalog.cppm' tests 'tests/mcp' }
       description 'Page through works by shelf or recent import, inspect editions, file hashes and EPUB inventory, manage collections, edit metadata and artwork, list watches, update releases and reconcile holdings. A preview binds the explicit intent, current revision and affected records. Confirm with a request ID. Store a digest and compact result to handle retries.'
     }
     lookup = component 'Book search and cover review' {
-      metadata { source 'src/booksources.cpp' artwork 'src/coverimage.cpp' editor 'src/booklookup.cpp' panel 'src/BookSearch.qml' }
+      metadata { source 'src/booksources.cpp' api 'src/booksources.cppm' artwork 'src/coverimage.cpp' artworkApi 'src/coverimage.cppm' editor 'src/booklookup.cpp' editorHeader 'src/booklookup.h' panel 'src/BookSearch.qml' }
       description 'Query Open Library for works, editions and jacket IDs or Crossref for publication data. Limit network and image sizes. Keep a reviewed image in memory until saved. Pace uncached requests without holding the response cache lock. Dismissal or a new selection cancels queued work and aborts an active reply on its network thread.'
     }
     guidance = component 'Library guidance' {
@@ -42,7 +42,7 @@ model {
       description 'The full-width 44-point toolbar keeps seven points of outer button padding in every mode. WindowEdges confines KWin resize targets to that padding along the toolbar and widens the grips below. Settings selects Apple by default, Japanese cedar or Cherry. The shelf/wood key persists the choice across libraries. Fixed pieces of the cabinet shader cover the toolbar, six-point sides, bottom and three-point rail lip. Settings remembers book and interface percentages separately from 75% to 150%. The plus and minus controls change size by 5 percentage points on click and 2.5 on right-click. Clicking the percentage resets that row to 100%. Book size shortcuts use 5 points. Interface size transforms the whole window scene and its popup overlay relative to KDE scaling. Book size leaves the frame unchanged. Maximizing or entering fullscreen hides the sides and rail. The compositor handles toolbar drags and minimizes. The Wayland app ID matches library.desktop. Plasma supplies the taskbar geometry to KWin. The circular search button sinks on press, then a single well travels to the title and back. Buttons skip keyboard focus. Keep explicit shortcuts and direct text editing. Settings, Collections, book actions and the details editor share cream styling. One continuous Shape includes the menu pointer. QML draws the stepper rims, fills and lower reflection. Loading replaces the Edit label with a white spinner. A single passive hint cancels when an overlay opens, the window deactivates or the shelf moves. The window handles outside clicks once and toggles or switches toolbar popovers. Collection handles drag within the custom rows while footer controls stay fixed.'
     }
     caseView = component 'Qt Quick bookcase' {
-      metadata { source 'src/Bookshelf.qml' pager 'src/CollectionPager.qml' banner 'src/NewBanner.qml' motion 'src/wheelmotion.cpp' tests 'tests/shelf' }
+      metadata { source 'src/Bookshelf.qml' pager 'src/CollectionPager.qml' banner 'src/NewBanner.qml' motion 'src/wheelmotion.cpp' motionHeader 'src/wheelmotion.h' tests 'tests/shelf' }
       description 'Swipe, horizontal or Shift wheel and Left/Right move through the fixed Books shelf and the ordered custom collections with end wrapping. A frozen outgoing case and one destination slide by a full viewport width. The picker can jump to any collection. The frame stays fixed. Up/Down and a vertical GridView scroll rows behind the frame. At 100% the grid fits covers in 111 by 150 points with 42-point margins and a minimum 46-point gap. Book size changes the cover box and row pitch, which is cover height plus 42 points. The boards, bindings and shadow depths stay fixed. Whole-point cells keep the layout and GridView column counts equal. Whole and fractional wheel ticks extend a bounded target. WheelMotion extends the curve for slow repeated turns, preserves speed across forward ticks and samples through FrameAnimation while active. Touchpad pixels and dragging remain direct. Travel follows the desktop line count independently of book zoom. Drag and wheel stop at the bounds without an indicator. An open case has at least one row of travel. A stationary long press reserves its original slot. After pointer travel, the held cell centre determines the insertion preview. Keep that preview until the model is replaced. The rail shadow follows the back panel, shelf tops and covers.'
     }
     art = data 'Application artwork' {
@@ -51,22 +51,22 @@ model {
     }
     settings = data 'XDG library/library.conf'
     shelf = component 'Shelf model and background changes' {
-      metadata { source 'src/shelf.cpp' tests 'tests/shelf' }
+      metadata { source 'src/shelf.cpp' header 'src/shelf.h' tests 'tests/shelf' }
       description 'Restore the selected collection by ID, defaulting to the first populated shelf. Read generation, collections and files in one snapshot. Group adjacent variants and show the preferred file for a match on any original path. Search library-wide by title, author, series, tags, original paths or section. A library visit establishes the initial works as known. Later additions show a blue New corner banner until a successful handoff to a reader or a saved locator on any edition. Load artwork asynchronously. Resolve the preferred file in the expected library. Open EPUB, FB2 and MOBI in the book window. Use the KDE chooser for other files. EPUB also offers direct Calibre launch.'
     }
     previews = component 'Asynchronous cover provider' {
-      metadata { source 'src/covers.cpp' tests 'tests/shelf' }
+      metadata { source 'src/covers.cpp' header 'src/covers.h' tests 'tests/shelf' }
       description 'Fit the cover to its rounded physical width and height. Share these dimensions across the visible shelf and prefetch. The details preview has its own box. Both account for interface zoom and display scale. Three readers serve visible work ahead of speculative rows. A separate writer persists completed previews. Cache failures fall back to the source or a title card.'
     }
     cache = data 'Disposable cover previews' {
       description 'A 64 MiB memory cache and lossless PNGs in cache/covers-v1 under the library root. Sweep old previews toward 256 MiB. Exclude the cache from backup.'
     }
     core = component 'Catalog and file import' {
-      metadata { source 'src/catalog.cpp' tests 'tests/catalog' }
+      metadata { source 'src/catalog.cpp' api 'src/catalog.cppm' tests 'tests/catalog' }
       description 'Check library identity before recovery. The desktop reconciles an interrupted import under the publication lock on open or before another import. Commit metadata, embedded position, receipt and optional confirmed release together.'
     }
     epub = component 'EPUB metadata, artwork and positions' {
-      metadata { source 'src/epub.cppm' tests 'tests/epub_fixture.h' }
+      metadata { source 'src/epub.cpp' api 'src/epub.cppm' tests 'tests/epub_fixture.h' }
     }
     db = data 'catalog.sqlite' {
       metadata { source 'src/catalog.sql' migration 'src/catalog-v2.sql' }
@@ -99,7 +99,7 @@ model {
     app -> previews 'Registers the Qt Quick covers image provider'
     app -> settings 'Reads lastLibrary when launched without a path'
     sessions = component 'Managed reader sessions' {
-      metadata { source 'src/readerlaunch.cpp' tests 'tests/shelf' }
+      metadata { source 'src/readerlaunch.cpp' header 'src/readerlaunch.h' tests 'tests/shelf' }
       description 'One QProcess for each open managed file path. Forward the Wayland activation token for the clicked shelf. Receive reading readiness asynchronously through the child output pipe. Keep the shelf process alive while its readers are open. Closing the reader leaves the shelf window state alone.'
     }
     loose = data 'Loose local ebooks'
@@ -107,15 +107,15 @@ model {
       description 'Private cursor, timestamp, bookmarks and notes under the library configuration directory. Identical bytes keep the same state after a rename. No catalog is opened.'
     }
     bookWindow = component 'Library Reader process' {
-      metadata { source 'src/ReaderWindow.qml' controls 'src/ReaderControls.qml' themes 'src/ReaderThemes.qml' menu 'src/ActionPopover.qml' surface 'src/readersurface.cpp' shader 'resources/reader/page-turn.frag' tests 'tests/shelf' }
+      metadata { source 'src/ReaderWindow.qml' controls 'src/ReaderControls.qml' themes 'src/ReaderThemes.qml' menu 'src/ActionPopover.qml' surface 'src/readersurface.cpp' surfaceHeader 'src/readersurface.h' shader 'resources/reader/page-turn.frag' tests 'tests/shelf' }
       description 'Each book owns its Wayland identity, Qt event loop and Vulkan device. Closing it cannot block the shelf on graphics teardown. Restore the display-based window size independently of the saved type size or the density-aware default applied before first layout. Narrow outer taps turn pages. Interior taps and the shared action menu toggle reading controls. Freeform curls begin after the system drag threshold. The shelf and reader share popover components. The appearance grid aligns two type controls and a resettable point size with the six palettes. Indicate the display default under the size. It tints the existing page textures, curl and binding without pagination or new page rasters. All dark themes share the night popovers. The binding fills the hardcover and the fullscreen viewport. Text uses the full available type area at a constant reading size, switching between a spread and one leaf on resize. The directory shares the same binding. ReaderSurface reserves translucent Wayland shadow margins for maximum sheet travel. Only the hardcover receives input. The shader keeps the bend clear of the spine and shades the two faces separately. The same paper contour follows the lifted sheet. The fore-edge has six stepped groups of leaves with separate spread and portrait dimensions. Each palette shades the paper fold separately from the woven spine and lining. The rigid boards end inside the cloth wrap, which projects below them in windowed mode and meets the screen edge in fullscreen. Fullscreen and maximized views paint a backdrop inside the scene and let the curl continue beyond the viewport.'
     }
     pagination = component 'Page cache and reading position' {
-      metadata { source 'src/reader.cpp' index 'src/readerindex.cpp' tests 'tests/shelf' }
+      metadata { source 'src/reader.cpp' header 'src/reader.h' index 'src/readerindex.cpp' api 'src/rendering.cppm' tests 'tests/shelf' }
       description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Reuse the text index when only display density changes. Keep the original file untouched.'
     }
     renderer = component 'Document render thread' {
-      metadata { source 'src/readerrenderer.cpp' client 'src/readerprocess.cpp' tests 'tests/shelf/concurrent.cpp' }
+      metadata { source 'src/readerrenderer.cpp' api 'src/rendering.cppm' client 'src/readerprocess.cpp' tests 'tests/shelf/concurrent.cpp' }
       description 'One Qt thread per open document owns the worker process and its pipes. Resolve only the section boundaries needed for a saved text offset before counting all pages. Validate each response and read pixels into a premultiplied QImage. Prefer two samples per axis within the transfer budget. Discard an interrupted connection before issuing new work. Density changes reuse the same layout. A changed source invalidates the session.'
     }
     engine = component 'Native MuPDF worker' {
