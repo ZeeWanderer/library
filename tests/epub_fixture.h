@@ -25,12 +25,23 @@ inline void writeBook(const QString &path, const QByteArray &art = "art", bool w
     QCOMPARE(zip_close(archive), 0);
 }
 
-// A real, multi-spine book for the page renderer. Keep the backing buffers
-// alive until libzip has finished consuming all members in zip_close.
-inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, int paragraphs = 0)
+// Keep backing buffers alive until libzip finishes consuming every member.
+inline void writeEpub(const QString &path, const QList<QPair<QByteArray,QByteArray>> &entries)
 {
     auto *archive = zip_open(QFile::encodeName(path), ZIP_CREATE | ZIP_EXCL, nullptr);
     QVERIFY(archive);
+    for (const auto &[name,data] : entries) {
+        auto *source = zip_source_buffer(archive,data.data(),data.size(),0);
+        QVERIFY(source);
+        const auto index = zip_file_add(archive,name,source,0);
+        QVERIFY(index >= 0);
+        if (index == 0) QCOMPARE(zip_set_file_compression(archive,index,ZIP_CM_STORE,0),0);
+    }
+    QCOMPARE(zip_close(archive),0);
+}
+
+inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, int paragraphs = 0)
+{
     const QByteArray styles = rtl ? "<meta property='rendition:spread'>none</meta>" : "";
     QByteArray opf = "<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'>"
                      "<metadata xmlns:dc='http://purl.org/dc/elements/1.1/'>"
@@ -46,7 +57,7 @@ inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, 
         "<head><title>Contents</title></head><body><nav epub:type='toc'><ol>";
     for (int i = 1; i <= chapters; ++i) {
         const auto number = QByteArray::number(i);
-        // A real spine often exceeds mutool's single readline limit.
+        // Exercise long spine paths when resolving chapter links.
         const auto name = (paragraphs ? QByteArray(100,'a') : QByteArray{}) + number + ".xhtml";
         nav += "<li><a href='" + name + "'>" + (i == chapters ? QByteArray("Index") : "Chapter " + number) + "</a></li>";
         opf += "<item id='c" + number + "' href='" + name + "' media-type='application/xhtml+xml'/>";
@@ -77,12 +88,5 @@ inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, 
         const QByteArray mark = R"json([{"type":"last-read","pos_type":"epubcfi","pos":"epubcfi(/6/2/4/4/1:21)","timestamp":"2025-01-01T12:30:00Z"}])json";
         entries.append({"META-INF/calibre_bookmarks.txt","encoding=json+base64:\n" + mark.toBase64()});
     }
-    for (const auto &[name,data] : entries) {
-        auto *source = zip_source_buffer(archive,data.data(),data.size(),0);
-        QVERIFY(source);
-        const auto index = zip_file_add(archive,name,source,0);
-        QVERIFY(index >= 0);
-        if (index == 0) QCOMPARE(zip_set_file_compression(archive,index,ZIP_CM_STORE,0),0);
-    }
-    QCOMPARE(zip_close(archive),0);
+    writeEpub(path,entries);
 }

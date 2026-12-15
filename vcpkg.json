@@ -3,6 +3,7 @@
   "version-string": "0.1",
   "builtin-baseline": "bf19794383e8fb95eba5aa553235bc8ec2271688",
   "dependencies": [
+    "libmupdf",
     { "name": "libzip", "default-features": false }
   ]
 }

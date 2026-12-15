@@ -98,16 +98,6 @@ void saveLoose(const QString &file, const QString &key, const QVariant &value)
         throw std::runtime_error("Could not save local reader data.");
 }
 
-QString renderer()
-{
-    const auto tool = QStandardPaths::findExecutable("mutool");
-#ifdef LIBRARY_MUTOOL
-    // A KDE launcher need not inherit the development shell's PATH.
-    if (tool.isEmpty() && QFileInfo(LIBRARY_MUTOOL).isExecutable()) return LIBRARY_MUTOOL;
-#endif
-    return tool;
-}
-
 void prefer(Catalog::Position &saved, const Publication &book)
 {
     const auto observed = QDateTime::fromString(saved.timestamp,Qt::ISODateWithMs);
@@ -135,11 +125,6 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
              Catalog::Position saved, PageLayout layout, QSize singlePage, bool initial, QPromise<Batch> &updates)
 {
     Batch result;
-    const auto tool = renderer();
-    if (tool.isEmpty()) {
-        result.error = "Install MuPDF’s mutool or choose Open in… for an external reader.";
-        return result;
-    }
     if (requested.isEmpty()) {
         TextAnchor anchor;
         QStringList spine;
@@ -174,7 +159,7 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
                 updates.addResult(std::move(visible));
             }
         };
-        result.index = worker.open(tool,path,layout,spine,stop,saved.locator,show);
+        result.index = worker.open(path,layout,spine,stop,saved.locator,show);
         if (stop) return {};
         result.total = result.index.pages.size();
         if (result.total > 0) {
@@ -200,25 +185,15 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
             requested << start;
             if (start < result.total) requested << start+1;
         }
-        // A successful preview alone says nothing about the final page
-        // count. Fall back to draw if the remainder of the index failed.
         result.pages.clear();
     }
     if (!requested.isEmpty()) {
-        // Yield to the scheduler after each streamed pair. A jump can
-        // supersede speculative work, and two raw pages fit a 32 MiB reply.
+        // Yield to the scheduler after each pair, so a new jump can
+        // supersede speculative work.
         result.pages = worker.paint(requested.mid(0,2),layout,stop);
     }
-    if (result.pages.isEmpty()) {
-        result.pages = ReaderRenderer::draw(tool,path,layout,requested,stop,result.total);
-        if (result.pages.isEmpty())
-            result.error = "This edition could not be rendered. Try Open in… from the book menu.";
-        else if (requested.isEmpty()) {
-            result.index.pages.resize(result.total);
-            result.index.starts.resize(result.total);
-            result.resume = std::clamp(result.index.pageAt(saved.locator),1,result.total);
-        }
-    }
+    if (result.pages.isEmpty() && !stop)
+        result.error = "This edition could not be rendered. Try Open in… from the book menu.";
     return result;
 }
 }
@@ -522,6 +497,7 @@ void ReaderDocument::prepare()
             batch.managed = managed;
             updates.addResult(std::move(batch));
         } catch (const std::exception &e) {
+            if (*stop) return;
             Batch batch;
             batch.error = QString::fromUtf8(e.what());
             updates.addResult(std::move(batch));

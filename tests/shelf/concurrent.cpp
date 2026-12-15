@@ -12,7 +12,6 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
-#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -161,7 +160,6 @@ private slots:
 
     void renderQueue()
     {
-        if (QStandardPaths::findExecutable("mutool").isEmpty()) QSKIP("Optional mutool unavailable");
         QTemporaryDir tmp;
         const auto path = tmp.filePath("Passages.epub");
         writeNovel(path,false,24,12);
@@ -288,7 +286,6 @@ private slots:
 
     void directManagedFile()
     {
-        if (QStandardPaths::findExecutable("mutool").isEmpty()) QSKIP("Optional mutool unavailable");
         QTemporaryDir tmp;
         const auto root = tmp.filePath("Reader.library");
         Catalog::create(root);

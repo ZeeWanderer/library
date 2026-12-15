@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Library VERSION 0.1.0 LANGUAGES CXX)
+project(Library VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,10 +9,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # This binary kit includes the Wayland/Vulkan frame cleanup fix (QTBUG-150279).
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS linux/qt.lock)
+file(GLOB reader_port CONFIGURE_DEPENDS ports/libmupdf/*)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    linux/qt.lock vcpkg.json vcpkg-configuration.json ${reader_port})
 file(STRINGS linux/qt.lock qt_version LIMIT_COUNT 1)
 find_package(Qt6 ${qt_version} EXACT CONFIG REQUIRED COMPONENTS Quick QuickControls2 Sql Concurrent ShaderTools DBus)
 find_package(libzip CONFIG REQUIRED)
+find_package(libmupdf CONFIG REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 include(GNUInstallDirs)
 

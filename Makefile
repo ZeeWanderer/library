@@ -36,7 +36,7 @@ release: configs := Release
 debug: configs := Debug
 build release debug: configure
 	cmake --build --preset "$(PRESET)" --parallel "$(JOBS)" --target $(addprefix library:,$(configs))
-	@bash tools/publish-linux "$(BUILD_DIR)/bin" $(if $(filter Release,$(configs)),library) $(if $(filter Debug,$(configs)),libraryd)
+	@bash tools/publish-linux "$(BUILD_DIR)/bin" $(if $(filter Release,$(configs)),library-render library) $(if $(filter Debug,$(configs)),library-renderd libraryd)
 
 test: build
 	cmake --build --preset "$(PRESET)" --config Release --parallel "$(JOBS)"
@@ -66,7 +66,7 @@ install: release
 
 help:
 	@printf '%s\n' 'make [build|release|debug|test|run|desktop|install|icons]' \
-	  'build publishes library, library-reader and libraryd in bin/. release and debug select a configuration.' \
+	  'build publishes the app, reader launcher and rendering workers in bin/. release and debug select a configuration.' \
 	  'run starts Library. desktop registers both launchers. install deploys Release with a private Qt runtime.' \
 	  'icons regenerates the checked-in shelf icons from the wood scans.' \
 	  'Use CMake 3.28+, Ninja 1.11+, Clang with clang-scan-deps and a bootstrapped VCPKG_ROOT.' \

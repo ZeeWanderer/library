@@ -13,7 +13,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
-#include <QStandardPaths>
 #include <QPainter>
 #include <QPalette>
 #include <QQmlApplicationEngine>
@@ -629,10 +628,7 @@ private slots:
         shelf.launch(id);
         QTRY_VERIFY(!sessions.empty());
         QTRY_VERIFY(!shelf.entries().first().toMap()["isNew"].toBool() || !problems.isEmpty());
-        if (!problems.isEmpty()) {
-            if (QStandardPaths::findExecutable("mutool").isEmpty()) QSKIP("Optional mutool unavailable");
-            QFAIL("Reader child failed");
-        }
+        QVERIFY2(problems.isEmpty(),"Reader child failed");
         shelf.launch(id);
         QTest::qWait(70);
         QCOMPARE(sessions.findChildren<QProcess *>().size(),1);
@@ -679,7 +675,6 @@ private slots:
 
     void reader()
     {
-        if (QStandardPaths::findExecutable("mutool").isEmpty()) QSKIP("Optional mutool unavailable");
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const auto root = temp.filePath("Test shelf.library");

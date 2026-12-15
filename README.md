@@ -14,9 +14,11 @@ Read EPUB, FB2, and MOBI books from the shelf or open files directly. Turn pages
 
 ## Build on Linux
 
-You’ll need GNU Make, CMake 3.28+, Ninja 1.11+, Clang with matching `clang-scan-deps`, OpenGL and Vulkan development files, and MuPDF’s `mutool` for the reader.
+You’ll need GNU Make, CMake 3.28+, Ninja 1.11+, Clang with matching `clang-scan-deps`, and OpenGL and Vulkan development files.
 
-Bootstrap [vcpkg](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-bash) for libzip and zlib. On x86-64, `make` uses `curl` to fetch the [pinned Qt kit](linux/qt.lock) into `.deps/qt/` on first use or when the pin changes. Set `QT_ROOT_DIR` to use your own matching desktop kit with Shader Tools.
+Bootstrap [vcpkg](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-bash). Its [MuPDF overlay](ports/libmupdf) pins 1.28.7 with hyphenation and ICC color management. The build places the native `library-render` worker beside the app.
+
+On x86-64, `make` uses `curl` to fetch the [pinned Qt kit](linux/qt.lock) into `.deps/qt/` on first use or when the pin changes. Set `QT_ROOT_DIR` to use your own matching desktop kit with Shader Tools.
 
 ```sh
 export VCPKG_ROOT=/path/to/vcpkg
@@ -28,3 +30,5 @@ make run
 ## License
 
 Library’s original code and artwork are available under the [MIT License](LICENSE). The [wood textures](resources/wood/credits.txt), third-party dependencies, and book covers and excerpts shown in screenshots retain their respective licenses or copyrights.
+
+The `library-render` binary links [MuPDF](https://artifex.com/licensing/). Redistribution under the AGPL requires corresponding source and license notices. Artifex also offers commercial licensing.

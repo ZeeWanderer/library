@@ -1,71 +1,43 @@
 #include "readerindex.h"
 
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QRegularExpression>
 #include <algorithm>
 
 import library.epub;
 
-ReadingIndex ReadingIndex::parse(const QByteArray &data, const std::atomic_bool &stop, int *chapterBase)
+void ReadingIndex::finish(const std::atomic_bool &stop)
 {
-    ReadingIndex result;
-    int count = 0;
-    const auto add = [&](int page, int level, const QString &title) {
-        if (page > 0 && page <= count && !title.isEmpty())
-            result.contents << QVariantMap{{"page",page},{"level",level},{"label",title.left(512)}};
-    };
-    QByteArrayView remaining(data);
-    while (!remaining.isEmpty()) {
-        const auto end = remaining.indexOf('\n');
-        auto line = end < 0 ? remaining : remaining.first(end);
-        remaining = end < 0 ? QByteArrayView{} : remaining.sliced(end+1);
-        if (stop) return {};
-        while (line.startsWith("> ")) line = line.sliced(2);
-        if (line.isEmpty()) continue;
-        const auto row = QJsonDocument::fromJson(line.toByteArray()).array();
-        if (!count) {
-            count = row.at(0).toInt();
-            if (chapterBase) *chapterBase = row.at(3).toInt(-1);
-            if (count <= 0 || count > 100000) return {};
-            result.pages.reserve(count);
-            result.starts.reserve(count);
-            // Some engines skip spine items or cannot resolve their links.
-            // Never assign an ambiguous section number to a saved location.
-            for (const auto &value : row.at(2).toArray()) {
-                const int page = value.toInt();
-                if (page < 1 || page > count || (!result.spinePages.isEmpty() && page <= result.spinePages.last())) {
-                    result.spinePages.clear();
-                    break;
-                }
-                result.spinePages << page;
-            }
-            for (const auto &value : row.at(1).toArray()) {
-                const auto item = value.toArray();
-                add(item.at(0).toInt(),item.at(1).toInt(),item.at(2).toString().simplified());
-            }
-        } else {
-            if (!row.at(0).isString() || result.pages.size() >= count) return {};
-            result.starts << int(result.text.size());
-            result.pages << row.at(0).toString();
-            result.text += readingText(result.pages.last());
+    // Only unambiguous spine links can identify section-relative cursors.
+    const int count = int(pages.size());
+    int previous = 0;
+    for (int page : std::as_const(spinePages)) {
+        if (page <= previous || page > count) {
+            spinePages.clear();
+            break;
         }
+        previous = page;
     }
-    if (result.pages.size() != count) return {};
+    starts.reserve(count);
+    for (const auto &page : std::as_const(pages)) {
+        if (stop) return;
+        starts << int(text.size());
+        text += readingText(page);
+    }
     // Keep the line breaks until fallback headings have been extracted.
-    if (result.contents.isEmpty()) {
-        // Books without navigation can still have recognizable headings.
+    if (contents.isEmpty()) {
+        const auto add = [&](int page, const QString &title) {
+            contents << QVariantMap{{"page",page},{"level",0},{"label",title}};
+        };
         static const QRegularExpression chapter(
             R"(^(chapter|part|book|prologue|epilogue|index|глава|розділ|часть|частина)\b)",
             QRegularExpression::CaseInsensitiveOption|QRegularExpression::UseUnicodePropertiesOption);
         for (int i=0; i<count; ++i) {
-            const auto heading = result.pages[i].trimmed().section('\n',0,0).simplified();
-            if (heading.size() < 96 && chapter.match(heading).hasMatch()) add(i+1,0,heading);
+            const auto heading = pages[i].trimmed().section('\n',0,0).simplified();
+            if (heading.size() < 96 && chapter.match(heading).hasMatch()) add(i+1,heading);
         }
-        if (result.contents.isEmpty()) add(1,0,"Beginning");
+        if (contents.isEmpty()) add(1,"Beginning");
     }
-    for (auto &page : result.pages) page = std::move(page).simplified();
-    return result;
+    for (auto &page : pages) page = std::move(page).simplified();
 }
 
 int ReadingIndex::pageFor(int offset) const

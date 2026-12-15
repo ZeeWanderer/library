@@ -114,9 +114,13 @@ model {
       metadata { source 'src/reader.cpp' index 'src/readerindex.cpp' tests 'tests/shelf' }
       description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Reuse the text index when only display density changes. Keep the original file untouched.'
     }
-    renderer = component 'MuPDF document worker' {
-      metadata { source 'src/readerrenderer.cpp' tests 'tests/shelf/concurrent.cpp' }
-      description 'The host supplies mutool. One Qt thread per open document owns the process and its pipes. With stdbuf, keep the laid-out document open for later spreads, release temporary native buffers between batches and send previews and final results to the Qt event loop. Resolve only the section boundaries needed to find a saved text offset before counting all pages. Use the draw path when streaming is unavailable. Apply the same inherited leading and page margins in both rendering paths for flowing books. Lay out in points and rasterize to the leaf pixel grid. Prefer two samples per axis within the transfer budget. The page shader samples stationary text once at device resolution and filters the curved sheet separately.'
+    renderer = component 'Document render thread' {
+      metadata { source 'src/readerrenderer.cpp' client 'src/readerprocess.cpp' tests 'tests/shelf/concurrent.cpp' }
+      description 'One Qt thread per open document owns the worker process and its pipes. Resolve only the section boundaries needed for a saved text offset before counting all pages. Validate each response and read pixels into a premultiplied QImage. Prefer two samples per axis within the transfer budget. Discard an interrupted connection before issuing new work. Density changes reuse the same layout. A changed source invalidates the session.'
+    }
+    engine = component 'Native MuPDF worker' {
+      metadata { source 'src/readerworker.c' protocol 'src/readerwire.h' port 'ports/libmupdf/portfile.cmake' tests 'tests/shelf/engine.cpp' }
+      description 'library-render owns one MuPDF context and document. Keep native errors in C and outside the Qt process. Reuse the book between requests, relayout in points on a geometry or type change, and apply inherited leading and page margins only for flowing books. Return outline and spine metadata, stream text per page and render directly to RGBA. Embed hyphenation patterns and the private color engine. Exit on closed input.'
     }
     readers = component 'KDE application chooser' {
       description 'Resolve the library identity and file and open a descriptor on a worker. Subscribe to the predicted request path before sending OpenFile asynchronously with ask enabled. Handle older portals returning a different path. Only success clears New.'
@@ -136,8 +140,11 @@ model {
     pagination -> calibre.annotations 'Compare the matching viewer record on EPUB open'
     pagination -> epub 'Read layout, direction and the text around a Calibre point locator'
     pagination -> renderer 'Queue the visible spread, then bounded lookahead'
-    renderer -> files 'Read the book in place'
-    renderer -> loose 'Read a standalone file at its existing location'
+    renderer -> engine 'Launch the sibling binary and exchange bounded, versioned requests and replies over private pipes'
+    build -> engine 'Build the pinned vcpkg overlay and link the native engine into Release and Debug workers'
+    install -> engine 'Deploy the Release worker beside the application with the dependency notices under share/licenses/library'
+    engine -> files 'Read the book in place'
+    engine -> loose 'Read a standalone file at its existing location'
     shelf -> readers 'Open in… for any edition and default for PDF, CBZ and unsupported formats'
     shelf -> calibre.reader 'Open in Calibre passes the stable managed EPUB pathname directly to ebook-viewer'
     calibre.reader -> files 'Can save embedded progress in writable EPUBs'

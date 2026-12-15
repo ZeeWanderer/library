@@ -32,5 +32,5 @@ struct ReadingIndex {
     int pageFor(int offset) const;
     QStringView sectionText(int section) const;
     QVariantList search(const QString &query, std::stop_token stop = {}) const;
-    static ReadingIndex parse(const QByteArray &data, const std::atomic_bool &stop, int *chapterBase = nullptr);
+    void finish(const std::atomic_bool &stop);
 };

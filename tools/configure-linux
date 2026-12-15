@@ -48,8 +48,9 @@ packages() {
     for path in CMake*Presets.json vcpkg*.json linux/qt.lock tools/{configure,qt}-linux; do
         sha256sum "$path"
     done
-    # A GUI launcher may need a build-time path to the optional renderer.
-    command -v mutool || echo no-mutool
+    if [[ -d ports ]]; then
+        find ports -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    fi
     # Include local package installations, even when the prefix is unchanged.
     local -a prefixes paths
     IFS=: read -r -a prefixes <<< "${CMAKE_PREFIX_PATH-}"

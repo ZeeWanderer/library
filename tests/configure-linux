@@ -43,10 +43,13 @@ file(WRITE "${CMAKE_SOURCE_DIR}/selected" "${CMAKE_PREFIX_PATH}")
 set(output "${CMAKE_BINARY_DIR}/bin/library$<$<CONFIG:Debug>:d>")
 add_custom_command(OUTPUT "${output}" COMMAND "${CMAKE_COMMAND}" -E copy
     "${CMAKE_SOURCE_DIR}/sample" "${output}" DEPENDS sample)
-add_custom_target(library ALL DEPENDS "${output}")
+set(worker "${CMAKE_BINARY_DIR}/bin/library-render$<$<CONFIG:Debug>:d>")
+add_custom_command(OUTPUT "${worker}" COMMAND "${CMAKE_COMMAND}" -E copy
+    "${CMAKE_SOURCE_DIR}/sample" "${worker}" DEPENDS sample)
+add_custom_target(library ALL DEPENDS "${output}" "${worker}")
 file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library\n")
 file(WRITE "${CMAKE_BINARY_DIR}/src/dev/library-reader.desktop" "Exec=${CMAKE_SOURCE_DIR}/bin/library-reader --reader %f\n")
-install(FILES "${output}" DESTINATION bin)
+install(FILES "${output}" "${worker}" DESTINATION bin)
 CMAKE
 
 check() {
@@ -60,6 +63,8 @@ check() {
 check 1 install creation
 test ! -e bin/libraryd
 test ! -e install/bin/libraryd
+test ! -e install/bin/library-renderd
+cmp bin/library-render install/bin/library-render
 test -x bin/library
 test ! -L bin/library
 cmp bin/library build/linux/bin/library
@@ -72,6 +77,7 @@ test ! -L bin/libraryd
 test ! -L bin/library
 test ! -L bin/library-reader
 cmp bin/libraryd build/linux/bin/libraryd
+cmp bin/library-renderd build/linux/bin/library-renderd
 before=$(stat -c '%i' bin/library)
 check 1 build unchanged
 test "$(stat -c '%i' bin/library)" = "$before"
@@ -84,7 +90,7 @@ grep -Fx "Exec=$PWD/bin/library" "$XDG_DATA_HOME/applications/library.desktop"
 grep -Fx "Exec=$PWD/bin/library-reader --reader %f" "$XDG_DATA_HOME/applications/library-reader.desktop"
 test bin/library-reader -ef bin/library
 # Keep initial installation and edit distinct on filesystems with coarse mtimes.
-touch -t 200001010000 install/bin/library
+touch -t 200001010000 install/bin/library install/bin/library-render
 echo 'changed' >sample
 check 1 install source-edit
 cmp sample install/bin/library
@@ -94,6 +100,8 @@ grep -Fx original bin/libraryd
 check 1 debug debug-only
 cmp sample bin/libraryd
 test ! -e install/bin/libraryd
+test ! -e install/bin/library-renderd
+cmp bin/library-render install/bin/library-render
 echo 'both' >sample
 check 1 build both-updated
 cmp sample bin/library
@@ -128,11 +136,11 @@ check 11 build debug-library
 check 11 build unchanged
 rm build/linux/build-Debug.ninja
 check 12 build missing-debug-rules
-mkdir -p reader-bin
-printf '#!/bin/sh\nexit 0\n' >reader-bin/mutool
-chmod +x reader-bin/mutool
-PATH="$PWD/reader-bin:$PATH" check 13 build renderer-path
-check 14 build renderer-removed
+mkdir -p ports/libmupdf
+echo 'original' >ports/libmupdf/portfile.cmake
+check 13 build reader-port
+echo 'modified' >ports/libmupdf/portfile.cmake
+check 14 build reader-port-changed
 test "$(cat selected)" = "$PWD/kit"
 test ! -e .deps
 mkdir -p kit/libexec

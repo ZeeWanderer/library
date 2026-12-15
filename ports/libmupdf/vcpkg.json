@@ -1,0 +1,22 @@
+{
+  "name": "libmupdf",
+  "version": "1.28.7",
+  "description": "MuPDF reader engine with all hyphenation patterns and private lcms2mt",
+  "homepage": "https://mupdf.com/core",
+  "license": "AGPL-3.0-or-later AND MIT AND Apache-2.0 AND OFL-1.1 AND BSD-3-Clause AND ISC AND Unicode-3.0 AND LicenseRef-Kalle-Kaukonen AND LicenseRef-Public-Domain AND LicenseRef-TeX-Hyphen",
+  "supports": "linux & native & static",
+  "dependencies": [
+    "brotli",
+    "freetype",
+    "gumbo",
+    "harfbuzz",
+    "jbig2dec",
+    "libjpeg-turbo",
+    "openjpeg",
+    {
+      "name": "vcpkg-cmake-get-vars",
+      "host": true
+    },
+    "zlib"
+  ]
+}

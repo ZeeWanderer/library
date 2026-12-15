@@ -18,7 +18,7 @@ install(CODE [[
     endif()
 ]])
 set(bundle "lib/library")
-install(TARGETS library RUNTIME DESTINATION "${bundle}/bin")
+install(TARGETS library library-render RUNTIME DESTINATION "${bundle}/bin")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/launcher")
 file(CREATE_LINK "../${bundle}/bin/library"
     "${CMAKE_CURRENT_BINARY_DIR}/launcher/library" SYMBOLIC)
@@ -55,3 +55,11 @@ endforeach()
 install(FILES "${reader_icon}" DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION share/licenses/library)
 install(FILES "${PROJECT_SOURCE_DIR}/resources/wood/credits.txt" DESTINATION share/licenses/library RENAME wood-credits.txt)
+
+# Preserve the notices for the engine, embedded fonts and patterns, and
+# the triplet libraries linked into the installed programs.
+foreach(dep IN ITEMS libmupdf freetype harfbuzz brotli bzip2 gumbo jbig2dec
+                     libjpeg-turbo libpng libspng openjpeg zlib libzip)
+    install(FILES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${dep}/copyright"
+        DESTINATION "share/licenses/library/${dep}")
+endforeach()
