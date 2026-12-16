@@ -1944,10 +1944,27 @@ private slots:
         const auto paper = view->property("coverRect").toRect().center();
         QTest::wheelEvent(view,paper,{0,120});
         QTest::wheelEvent(view,paper,{120,0});
-        QTest::wheelEvent(view,paper,{0,-60});
-        QTest::wheelEvent(view,paper,{0,-60});
         QTest::wheelEvent(view,paper,{0,-120},{0,-15},Qt::NoModifier,Qt::ScrollUpdate);
         QTest::wheelEvent(view,paper,{0,-120},{},Qt::ControlModifier);
+        QCOMPARE(target(),0);
+        // A high-resolution mouse can report eight events per notch. Opposing
+        // motion cancels and accompanying pixel deltas must not count twice.
+        QTest::wheelEvent(view,paper,{0,-60});
+        QTest::wheelEvent(view,paper,{0,60});
+        for (int i = 0; i < 7; ++i)
+            QTest::wheelEvent(view,paper,{0,-15},{0,-2});
+        QCOMPARE(target(),0);
+        QTest::wheelEvent(view,paper,{0,-15},{0,-2});
+        QTRY_COMPARE(first(),3);
+        for (int i = 0; i < 4; ++i)
+            QTest::wheelEvent(view,paper,{0,30});
+        QTRY_COMPARE(first(),1);
+        QTest::wheelEvent(view,paper,{0,-90});
+        openMenu(paper);
+        QTest::wheelEvent(view,paper,{0,-120});
+        QTest::keyClick(view,Qt::Key_Escape);
+        QTRY_VERIFY(view->property("canTurn").toBool());
+        QTest::wheelEvent(view,paper,{0,-60});
         QCOMPARE(target(),0);
         QTest::wheelEvent(view,paper,{0,-120},{0,-15});
         QTRY_COMPARE(first(),3);

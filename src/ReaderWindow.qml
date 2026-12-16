@@ -410,15 +410,23 @@ Window {
         property real speed
         property bool moved
         preventStealing: true
-        // One ordinary wheel event turns one spread. Never accumulate
-        // high-resolution deltas or treat a touchpad gesture as a turn.
+        // Wayland can split one wheel click into several signed angle deltas.
+        // Like Okular's single-page mode, turn once at a full Qt wheel step.
+        property int wheelAngle: 0
+        readonly property bool acceptsWheel: reader.canTurn && !pressed
+        onAcceptsWheelChanged: wheelAngle = 0
         onWheel: event => {
             const y = event.angleDelta.y
-            event.accepted = reader.canTurn && !pressed && event.modifiers === Qt.NoModifier
-                             && event.phase === Qt.NoScrollPhase && event.angleDelta.x === 0
-                             && y !== 0 && y % 120 === 0
-            if (event.accepted)
-                reader.step((y < 0 ? 1 : -1) * (book.rightToLeft ? -1 : 1))
+            event.accepted = acceptsWheel && event.modifiers === Qt.NoModifier
+                             && event.phase === Qt.NoScrollPhase && event.angleDelta.x === 0 && y !== 0
+            if (!event.accepted) {
+                wheelAngle = 0
+                return
+            }
+            wheelAngle += y
+            if (Math.abs(wheelAngle) < 120) return
+            wheelAngle = 0
+            reader.step((y < 0 ? 1 : -1) * (book.rightToLeft ? -1 : 1))
         }
         // iPad tap bands at 768×1004 and 1024×748. The top corners
         // narrow to leave the running head and toolbar available.
