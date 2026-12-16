@@ -10,6 +10,7 @@ module;
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QSet>
 #include <QUrl>
 #include <QUrlQuery>
 #include <algorithm>
@@ -23,7 +24,7 @@ module library.booksources;
 import library.coverimage;
 
 namespace {
-constexpr int pageSize = 6;
+int pageSize(const QString &provider) { return provider == "covers" ? 50 : 6; }
 using Object = QJsonObject;
 using Array = QJsonArray;
 
@@ -135,15 +136,19 @@ QString identifier(const QString &key, QChar suffix)
 
 QJsonObject BookSources::parse(const QString &provider, const Object &document, int offset)
 {
-    const bool editions = provider == "editions";
+    const bool gallery = provider == "covers";
+    const bool editions = gallery || provider == "editions";
+    QSet<int> seen;
     const bool crossref = provider == "crossref";
     const auto data = crossref ? document["message"].toObject() : document;
     const auto results = data[crossref ? "items" : editions ? "entries" : "docs"];
     if (!results.isArray()) fail("Unrecognized book provider response.");
     const auto total = data[crossref ? "total-results" : editions ? "size" : "numFound"].toInteger();
     Array items;
+    int scanned = 0;
     for (const auto &value : results.toArray()) {
-        if (items.size() >= pageSize) break;
+        if (scanned >= pageSize(provider)) break;
+        ++scanned;
         const auto row = value.toObject();
         Object hit;
         if (crossref) {
@@ -168,14 +173,24 @@ QJsonObject BookSources::parse(const QString &provider, const Object &document, 
             hit[editions ? "edition" : "work"] = id;
             hit["url"] = (editions ? "https://openlibrary.org/books/" : "https://openlibrary.org/works/") + id;
             add(hit,"title",row["title"].toString());
-            const int cover = editions ? row["covers"][0].toInt() : row["cover_i"].toInt();
-            if (cover > 0) hit["cover_id"] = cover;
             if (editions) {
+                add(hit,"work",identifier(row["works"][0]["key"].toString(),'W'));
                 add(hit,"isbn",first(row["isbn_13"]).isEmpty() ? first(row["isbn_10"]) : first(row["isbn_13"]));
                 add(hit,"published",row["publish_date"].toString());
                 add(hit,"publisher",first(row["publishers"]));
                 add(hit,"language",row["languages"][0]["key"].toString().section('/',-1));
+                if (!hit.contains("title")) continue;
+                for (const auto &image : row["covers"].toArray()) {
+                    const int cover = image.toInt();
+                    if (cover <= 0 || (gallery && seen.contains(cover))) continue;
+                    hit["cover_id"] = cover;
+                    if (!gallery) break;
+                    seen.insert(cover);
+                    items.append(hit);
+                }
+                if (gallery) continue;
             } else {
+                if (row["cover_i"].toInt() > 0) hit["cover_id"] = row["cover_i"];
                 add(hit,"author",row["author_name"].toVariant().toStringList().mid(0,4).join(", "));
                 if (row["first_publish_year"].toInt()) hit["first_year"] = row["first_publish_year"];
             }
@@ -183,8 +198,9 @@ QJsonObject BookSources::parse(const QString &provider, const Object &document, 
         if (hit.contains("title")) items.append(hit);
     }
     return {{"provider",provider},{"items",items},{"total",total},
-            {"next_offset",offset + pageSize < total && !results.toArray().isEmpty()
-                ? QJsonValue(offset + pageSize) : QJsonValue(QJsonValue::Null)}};
+            {"page_size",pageSize(provider)},
+            {"next_offset",offset + pageSize(provider) < total && scanned
+                ? QJsonValue(offset + pageSize(provider)) : QJsonValue(QJsonValue::Null)}};
 }
 
 QJsonObject BookSources::search(const QString &provider, const QString &query, int offset, std::stop_token stop)
@@ -195,11 +211,18 @@ QJsonObject BookSources::search(const QString &provider, const QString &query, i
     QUrl url;
     QUrlQuery params;
     const auto encoded = QString::fromLatin1(QUrl::toPercentEncoding(term));
+    if (provider == "openlibrary" && identifier(term,'M') == term) {
+        const auto record = QJsonDocument::fromJson(fetch(
+            QUrl("https://openlibrary.org/books/" + term + ".json"),stop)).object();
+        auto page = parse("editions",{{"entries",Array{record}},{"size",1}},0);
+        page["provider"] = provider;
+        return page;
+    }
     if (provider == "openlibrary") {
         url = QUrl("https://openlibrary.org/search.json");
         params.addQueryItem("q",encoded);
         params.addQueryItem("fields","key,title,author_name,cover_i,first_publish_year");
-    } else if (provider == "editions") {
+    } else if (provider == "editions" || provider == "covers") {
         if (identifier(term,'W') != term) fail("Use an Open Library work ID such as OL59800W.");
         url = QUrl("https://openlibrary.org/works/" + term + "/editions.json");
     } else if (provider == "crossref") {
@@ -210,7 +233,7 @@ QJsonObject BookSources::search(const QString &provider, const QString &query, i
     } else {
         fail("Unknown metadata provider.");
     }
-    params.addQueryItem(provider == "crossref" ? "rows" : "limit",QString::number(pageSize));
+    params.addQueryItem(provider == "crossref" ? "rows" : "limit",QString::number(pageSize(provider)));
     params.addQueryItem("offset",QString::number(offset));
     url.setQuery(params);
     return parse(provider,QJsonDocument::fromJson(fetch(url,stop)).object(),offset);

@@ -167,16 +167,16 @@ diff managed 'Managed library and one current backup' {
         watch -> work 'Can target an individual work'
         release -> watch 'Can originate from a watched line'
       }
-      books = data 'Original book formats and user attachments' {
+      books = data 'Managed book formats and user attachments' {
         description 'Use lowercase paths such as books/<shard>/<file-id>.epub and attachments/files/<asset-id>.pdf. Physical placement depends only on the file ID and format. Preserve names as metadata. Refiling a work never changes a reader path.'
       }
       covers = component 'Cover selection and replacement' {
         #proposed
-        description 'One selection per reading unit across formats. Prefer a chosen image. Otherwise resolve the publication cover or show a title card. Reset clears the selection. Never write back to book files.'
+        description 'Choose one source across formats. Replace a safe EPUB image in the selected file while preserving existing references and reading positions. Keep artwork outside unsupported or protected files.'
       }
       artwork = data 'Selected cover artwork' {
         #proposed
-        description 'Store each selected image once under attachments/covers/<shard>/<sha256>.<ext>. Preserve the original bytes. The catalog points to the current choice.'
+        description 'Store shelf-only images by digest under attachments/covers/<shard>/<sha256>.<ext>. The catalog can also point to embedded artwork without another stored copy.'
       }
       previews = component 'Asynchronous Qt cover provider' {
         #proposed
@@ -214,11 +214,11 @@ diff managed 'Managed library and one current backup' {
     managed.files -> managed.books 'Reads, checks and installs managed content'
     managed.files -> managed.artwork 'Publishes and verifies cover originals'
     managed.files -> managed.catalog 'Checks references and active operations before cleanup'
-    managed.core -> managed.covers 'Resolves, replaces or resets artwork for a book ID'
+    managed.core -> managed.covers 'Resolves and replaces artwork for a book ID'
     managed.covers -> managed.catalog 'Reads selected cover and publication source metadata'
     managed.covers -> managed.files 'Stages and reuses validated artwork by digest'
-    managed.covers -> managed.artwork 'Reads the active custom original'
-    managed.covers -> managed.books 'Reads embedded art or an available first page'
+    managed.covers -> managed.artwork 'Reads shelf-only artwork'
+    managed.covers -> managed.books 'Resolves and verifies embedded art'
     managed.ui -> managed.previews 'Requests covers for visible books by source and pixel size'
     managed.previews -> managed.covers 'Reads the active source on a cache miss'
     managed.previews -> managed.previewCache 'Reuses and stores scaled previews'
@@ -253,17 +253,18 @@ diff managed 'Managed library and one current backup' {
       transfer -> mirror 'Update the encrypted mirror'
     }
     dynamic view replaceCover {
-      title 'Replace a shelf cover without editing the publication'
-      managed.ui -> managed.core 'Choose a book and preview new artwork beside adjacent volumes'
+      title 'Replace the cover of a managed EPUB'
+      managed.ui -> managed.core 'Select a book and preview the new cover'
       managed.core -> managed.covers 'Submit the confirmed image with the expected book revision'
-      managed.covers -> managed.files 'Validate and hash the original'
-      managed.files -> managed.artwork 'Publish once or reuse the existing bytes'
-      managed.core -> managed.catalog 'Commit the selection only if the revision still matches'
+      managed.covers -> managed.files 'Bind the selected file, digest and cover slot to the preview'
+      managed.files -> managed.books 'Verify the updated copy, record the exchange and swap it with the unchanged EPUB'
+      managed.core -> managed.catalog 'Commit selection, generation and receipt under the checked revision'
+      managed.files -> managed.catalog 'Check the receipt before releasing the temporary copy'
       managed.ui -> managed.core 'Refresh the changed book and obtain its new source key'
       managed.ui -> managed.previews 'Request the fitted cover at the current display scale'
       managed.previews -> managed.previewCache 'Look up the new preview key'
       managed.previews -> managed.covers 'On a miss, request the selected original'
-      managed.covers -> managed.artwork 'Read the selected bytes'
+      managed.covers -> managed.books 'Read the selected cover directly from the EPUB'
       managed.previews -> managed.previewCache 'Cache a lossless preview for reuse'
     }
     dynamic view managedReading {

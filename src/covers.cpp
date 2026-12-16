@@ -153,8 +153,6 @@ void Covers::setBooks(const QString &folder, const QList<Book> &books)
     for (const auto &book : books) {
         if (!book.coverKey.isEmpty())
             paths.insert(book.coverKey, book.coverPath.isEmpty() ? book.path : book.coverPath);
-        if (book.customCover && !book.originalCoverKey.isEmpty())
-            paths.insert(book.originalCoverKey,book.originalCoverPath.isEmpty() ? book.path : book.originalCoverPath);
     }
     QMutexLocker lock(&mutex);
     sources.swap(paths);

@@ -18,6 +18,7 @@ export struct Publication {
     bool legacyProgress = false;
 };
 
+export QString normalizedIsbn(const QString &value);
 export Publication calibreAnnotations(const QByteArray &json);
 export Publication readEpub(const QString &path, bool withCover = false, bool withSpine = false);
 
@@ -37,6 +38,16 @@ export QString readingText(QStringView source);
 export TextAnchor epubAnchor(const QString &path, const Publication &book, QString cfi);
 // Replace only an existing Calibre point on a private staged copy.
 export bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QString &timestamp);
+
+// A plan is bound to the source digest by the catalog. Only operate on a
+// disposable copy until the ZIP, package and selected artwork verify.
+export struct EpubCover {
+    QString package, member, format, reason;
+    QByteArray updatedPackage;
+    bool add = false;
+};
+export EpubCover planEpubCover(const QString &path, const QString &format);
+export void writeEpubCover(const QString &copy, const EpubCover &plan, const QByteArray &bytes);
 
 // Inspect central-directory records without expanding every illustration.
 export QJsonObject epubInventory(const QString &path);

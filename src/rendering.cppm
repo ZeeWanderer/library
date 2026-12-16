@@ -1,6 +1,7 @@
 module;
 
 #include <QFileInfo>
+#include <QFile>
 #include <QImage>
 #include <QObject>
 #include <QProcess>
@@ -77,4 +78,5 @@ private:
     ReaderProcess &connection();
     std::unique_ptr<ReaderProcess> stream;
     QFileInfo source;
+    QFile openBook;
 };

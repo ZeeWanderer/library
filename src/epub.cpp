@@ -14,6 +14,8 @@ module;
 #include <QStringView>
 #include <QUrl>
 #include <QXmlStreamReader>
+#include <QXmlStreamWriter>
+#include <QSet>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -67,6 +69,73 @@ QByteArray member(zip_t *archive, const QString &name, quint64 limit = 8 * 1024 
     if (zip_fread(file.get(), bytes.data(), info.size) != qint64(info.size))
         return {};
     return bytes;
+}
+
+// Some EPUB 2 generators put the href into meta@content, or drop
+// the extension from an image ID. Reuse only unique, manifest-bound matches.
+struct Artwork {
+    struct Image { QString id, href, type; };
+    QList<Image> images;
+    QString legacy, primary;
+    bool conflict = false, guide = false;
+
+    void visit(QStringView name, const QXmlStreamAttributes &attrs)
+    {
+        if (name == u"meta" && attrs.value("name") == u"cover") {
+            if (!legacy.isEmpty()) conflict = true;
+            legacy = attrs.value("content").toString();
+        }
+        if (name == u"reference" && attrs.value("type") == u"cover") guide = true;
+        if (name != u"item" || !attrs.value("media-type").startsWith(u"image/")) return;
+        const auto id = attrs.value("id").toString();
+        images.append({id,attrs.value("href").toString(),attrs.value("media-type").toString()});
+        if (attrs.value("properties").toString().simplified().split(' ').contains("cover-image")) {
+            if (!primary.isEmpty() || id.isEmpty()) conflict = true;
+            primary = id;
+        }
+    }
+
+    Image resolve()
+    {
+        Image direct, hint;
+        int candidates = 0;
+        for (const auto &item : images) {
+            if (!primary.isEmpty() && item.id == primary) direct = item;
+            if (!legacy.isEmpty() && item.id == legacy) hint = item;
+        }
+        // Check legacy hrefs as well as IDs before trusting the EPUB 3
+        // property. Conflicting declarations are fine for display only.
+        if (hint.id.isEmpty() && !legacy.isEmpty()) {
+            for (const auto &item : images) {
+                if (item.href != legacy) continue;
+                hint = item;
+                if (++candidates > 1) conflict = true;
+            }
+        }
+        if (!direct.id.isEmpty()) {
+            if (!hint.id.isEmpty() && direct.id != hint.id) conflict = true;
+            return direct;
+        }
+        if (!hint.id.isEmpty() || (!guide && legacy != "cover")) return hint;
+        for (const auto &item : images) {
+            const auto leaf = item.href.section('/',-1);
+            if (leaf.section('.',0,0).compare("cover",Qt::CaseInsensitive) != 0) continue;
+            if (++candidates > 1) { conflict = true; return {}; }
+            hint = item;
+        }
+        return hint;
+    }
+};
+
+QString memberPath(const QString &package, const QString &href)
+{
+    const QUrl url(href);
+    if (href.isEmpty() || !url.isValid() || !url.isRelative() || !url.authority().isEmpty() ||
+        url.path().startsWith('/') || url.hasQuery() || url.hasFragment()) return {};
+    const auto path = QDir::cleanPath(package.left(package.lastIndexOf('/')+1) + url.path(QUrl::FullyDecoded));
+    if (path.startsWith("../") || path.startsWith('/') || path.contains('\\') || path.contains(QChar::Null))
+        return {};
+    return path;
 }
 
 constexpr auto bookmarks = "META-INF/calibre_bookmarks.txt";
@@ -128,6 +197,8 @@ void readLegacy(const QByteArray &data, Publication &book)
 }
 }
 
+QString normalizedIsbn(const QString &value) { return isbn13(value,true); }
+
 Publication calibreAnnotations(const QByteArray &json)
 {
     Publication book;
@@ -154,15 +225,16 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
 
     Publication book;
     QXmlStreamReader xml(member(archive.get(), package));
-    QString coverId, cover;
+    Artwork artwork;
     bool ambiguous = false;
-    QHash<QString, QString> images, manifest;
+    QHash<QString, QString> manifest;
     while (!xml.atEnd()) {
         xml.readNext();
         if (!xml.isStartElement())
             continue;
         const auto name = xml.name();
         const auto attrs = xml.attributes();
+        if (withCover) artwork.visit(name,attrs);
         if (name == u"title" && book.title.isEmpty())
             book.title = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
         else if (name == u"creator" && book.author.isEmpty())
@@ -188,14 +260,6 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
                 book.isbn = candidate;
             }
         }
-        else if (withCover && name == u"meta" && attrs.value("name") == u"cover")
-            coverId = attrs.value("content").toString();
-        else if (withCover && name == u"item" && attrs.value("media-type").startsWith(u"image/")) {
-            const QString href = attrs.value("href").toString();
-            images.insert(attrs.value("id").toString(), href);
-            if (attrs.value("properties").toString().simplified().split(' ').contains("cover-image"))
-                cover = href;
-        }
     }
     if (ambiguous) book.isbn.clear();
     if (xml.hasError())
@@ -206,15 +270,9 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
             QDir::cleanPath(package.left(package.lastIndexOf('/') + 1) + url.path(QUrl::FullyDecoded));
     }
     if (withCover) {
-        if (cover.isEmpty() && !coverId.isEmpty())
-            cover = images.value(coverId);
-        const QUrl url(cover);
-        if (!cover.isEmpty() && url.isRelative() && url.authority().isEmpty()) {
-            const QString path = QDir::cleanPath(package.left(package.lastIndexOf('/') + 1)
-                                                 + url.path(QUrl::FullyDecoded));
-            if (!path.startsWith("../") && !path.startsWith('/'))
-                book.cover = member(archive.get(), path, 32 * 1024 * 1024);
-        }
+        const auto image = memberPath(package,artwork.resolve().href);
+        if (!image.isEmpty())
+            book.cover = member(archive.get(),image,32 * 1024 * 1024);
     } else {
         const auto data = member(archive.get(),bookmarks);
         if (readProgress(annotations(data),book) < 0 && withSpine) readLegacy(data,book);
@@ -425,4 +483,185 @@ QJsonObject epubInventory(const QString &path)
         summary["largest_image_archive_bytes"] = largest;
     }
     return summary;
+}
+
+namespace {
+// An EPUB may reuse its frontispiece as an interior illustration. A jacket
+// change must not silently replace art in other chapters. Check only the
+// targeted book and cap the amount of text decompressed for this decision.
+bool sharedIllustration(zip_t *zip, const QStringList &spine, const QString &image)
+{
+    constexpr quint64 documentLimit = 8 * 1024 * 1024;
+    quint64 budget = 64 * 1024 * 1024;
+    bool used = false;
+    for (const auto &chapter : spine) {
+        if (chapter.isEmpty() || chapter == image) return true;
+        zip_stat_t info;
+        if (zip_stat(zip,chapter.toUtf8(),0,&info) || info.size > documentLimit || info.size > budget)
+            return true;
+        budget -= info.size;
+        const auto text = member(zip,chapter);
+        if (quint64(text.size()) != info.size) return true;
+        QXmlStreamReader xml(text);
+        bool found = false;
+        while (!xml.atEnd()) {
+            xml.readNext();
+            if (!xml.isStartElement()) continue;
+            const auto attrs = xml.attributes();
+            for (const auto &attr : attrs) {
+                if (attr.name() != u"href" && attr.name() != u"src" && attr.name() != u"data") continue;
+                auto url = QUrl(attr.value().toString());
+                url.setFragment({});
+                if (memberPath(chapter,url.toString()) != image) continue;
+                if (found) return true;
+                found = true;
+                break;
+            }
+        }
+        // Older HTML can use named entities unknown to the XML parser.
+        if (xml.hasError() && text.contains(image.section('/',-1).toUtf8())) return true;
+        if (found && used) return true;
+        used |= found;
+    }
+    return false;
+}
+}
+
+EpubCover planEpubCover(const QString &path, const QString &format)
+{
+    Archive zip(zip_open(QFile::encodeName(path),ZIP_RDONLY | ZIP_CHECKCONS,nullptr),zip_discard);
+    auto blocked = [](QString reason) { EpubCover result; result.reason = reason; return result; };
+    if (!zip) return blocked("Archive failed consistency checks");
+    for (auto name : {"META-INF/signatures.xml","META-INF/encryption.xml","META-INF/rights.xml"})
+        if (zip_name_locate(zip.get(),name,ZIP_FL_NOCASE) >= 0)
+            return blocked("Signed or protected EPUB");
+    const auto count = zip_get_num_entries(zip.get(),0);
+    if (count < 0 || count > 50000) return blocked("Unrecognized archive layout");
+    for (zip_int64_t i = 0; i < count; ++i) {
+        zip_stat_t info;
+        if (zip_stat_index(zip.get(),i,0,&info) || info.encryption_method != ZIP_EM_NONE)
+            return blocked("Unreadable or encrypted member");
+    }
+
+    EpubCover plan;
+    QXmlStreamReader container(member(zip.get(),"META-INF/container.xml",256*1024));
+    while (!container.atEnd()) {
+        container.readNext();
+        if (container.isStartElement() && container.name() == u"rootfile") {
+            if (!plan.package.isEmpty()) return blocked("Multiple renditions");
+            plan.package = container.attributes().value("full-path").toString();
+        }
+    }
+    if (container.hasError() || plan.package.isEmpty() || plan.package != memberPath({},plan.package))
+        return blocked("Invalid package path");
+    const auto data = member(zip.get(),plan.package);
+    QXmlStreamReader xml(data);
+    Artwork art;
+    bool modern = false;
+    int metadata = 0, manifest = 0;
+    QSet<QString> ids, paths;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isDTD()) return blocked("Custom document type");
+        if (!xml.isStartElement()) continue;
+        const auto attrs = xml.attributes();
+        if (attrs.hasAttribute("xml:base")) return blocked("Custom resource base");
+        const auto name = xml.name();
+        if (name == u"package") modern = attrs.value("version").startsWith(u"3");
+        if (name == u"metadata") ++metadata;
+        if (name == u"manifest") ++manifest;
+        const auto id = attrs.value("id").toString();
+        if (!id.isEmpty()) {
+            if (ids.contains(id)) return blocked("Duplicate package IDs");
+            ids.insert(id);
+        }
+        if (name == u"item") {
+            const auto path = memberPath(plan.package,attrs.value("href").toString());
+            if (!path.isEmpty() && paths.contains(path)) return blocked("Shared manifest path");
+            paths.insert(path);
+        }
+        art.visit(name,attrs);
+    }
+    auto item = art.resolve();
+    if (xml.hasError() || manifest != 1 || metadata != 1 || art.conflict)
+        return blocked("Ambiguous cover declaration");
+    if (item.id.isEmpty()) {
+        if (art.guide || ids.contains(art.legacy)) return blocked("Ambiguous cover page");
+        // Do not guess that the first illustration is the jacket. Adding an
+        // image to the manifest leaves spine indexes and text CFIs unchanged.
+        plan.add = true;
+        plan.format = format;
+        item.type = format == "jpg" ? "image/jpeg" : "image/png";
+        for (int n = 1; ; ++n) {
+            item.id = "library-cover-" + QString::number(n);
+            item.href = item.id + "." + format;
+            plan.member = memberPath(plan.package,item.href);
+            if (!ids.contains(item.id) && !paths.contains(plan.member) &&
+                zip_name_locate(zip.get(),plan.member.toUtf8(),ZIP_FL_NOCASE) < 0) break;
+        }
+    } else {
+        plan.member = memberPath(plan.package,item.href);
+        const auto suffix = plan.member.section('.',-1).toLower();
+        if (item.type == "image/jpeg" && (suffix == "jpg" || suffix == "jpeg")) plan.format = "jpg";
+        else if (item.type == "image/png" && suffix == "png") plan.format = "png";
+        else return blocked("Unsupported cover format");
+        if (plan.member.startsWith("META-INF/",Qt::CaseInsensitive) || plan.member == plan.package)
+            return blocked("Invalid cover path");
+        if (sharedIllustration(zip.get(),readEpub(path,false,true).spine,plan.member))
+            return blocked("Shared or unverifiable illustration");
+        plan.add = zip_name_locate(zip.get(),plan.member.toUtf8(),0) < 0;
+        if (art.legacy == item.id || (art.legacy.isEmpty() && art.primary == item.id)) return plan;
+    }
+
+    // Repair a dangling EPUB 2 meta or add a declaration for a new slot.
+    // Keep the original package bytes whenever its declarations already work.
+    QXmlStreamReader in(data);
+    QXmlStreamWriter out(&plan.updatedPackage);
+    while (!in.atEnd()) {
+        in.readNext();
+        if (in.isStartElement() && in.name() == u"meta" && in.attributes().value("name") == u"cover") {
+            in.skipCurrentElement();
+            continue;
+        }
+        if (in.isEndElement() && in.name() == u"metadata") {
+            out.writeEmptyElement(in.namespaceUri(),"meta");
+            out.writeAttribute("name","cover");
+            out.writeAttribute("content",item.id);
+        }
+        if (in.isEndElement() && in.name() == u"manifest" && !ids.contains(item.id)) {
+            out.writeEmptyElement(in.namespaceUri(),"item");
+            out.writeAttribute("id",item.id);
+            out.writeAttribute("href",item.href);
+            out.writeAttribute("media-type",item.type);
+            if (modern) out.writeAttribute("properties","cover-image");
+        }
+        out.writeCurrentToken(in);
+    }
+    if (in.hasError() || out.hasError()) throw std::runtime_error("Cannot update the EPUB manifest.");
+    return plan;
+}
+
+void writeEpubCover(const QString &copy, const EpubCover &plan, const QByteArray &bytes)
+{
+    Archive zip(zip_open(QFile::encodeName(copy),ZIP_CHECKCONS,nullptr),zip_discard);
+    if (!zip || plan.member.isEmpty() || !plan.reason.isEmpty() || bytes.isEmpty())
+        throw std::runtime_error("No writable EPUB cover slot.");
+    const auto name = plan.member.toUtf8();
+    auto index = zip_name_locate(zip.get(),name,0);
+    if (plan.add) {
+        auto *source = zip_source_buffer(zip.get(),bytes.constData(),bytes.size(),0);
+        if (!source || (index = zip_file_add(zip.get(),name,source,ZIP_FL_ENC_UTF_8)) < 0) {
+            if (source) zip_source_free(source);
+            throw std::runtime_error("Cannot add the EPUB cover.");
+        }
+    } else if (index < 0 || !replaceMember(zip.get(),index,bytes)) {
+        throw std::runtime_error("Cannot replace the EPUB cover.");
+    }
+    if (zip_set_file_compression(zip.get(),index,ZIP_CM_STORE,0) ||
+        (!plan.updatedPackage.isEmpty() && !replaceMember(zip.get(),
+            zip_name_locate(zip.get(),plan.package.toUtf8(),0),plan.updatedPackage)) ||
+        zip_close(zip.get()))
+        throw std::runtime_error("Could not save the EPUB cover.");
+    zip.release();
+    if (readEpub(copy,true).cover != bytes) throw std::runtime_error("The saved EPUB cover did not verify.");
 }

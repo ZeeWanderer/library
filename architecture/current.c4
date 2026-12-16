@@ -27,11 +27,11 @@ model {
     }
     curation = component 'Catalog queries and guarded edits' {
       metadata { source 'src/curation.cpp' api 'src/catalog.cppm' tests 'tests/mcp' }
-      description 'Page through works by shelf or recent import, inspect editions, file hashes and EPUB inventory, manage collections, edit metadata and artwork, list watches, update releases and reconcile holdings. A preview binds the explicit intent, current revision and affected records. Confirm with a request ID. Store a digest and compact result to handle retries.'
+      description 'Page through works by shelf or recent import, inspect editions, file hashes and EPUB inventory, manage collections, edit work fields, edition identifiers and artwork, list watches, update releases and reconcile holdings. A preview binds the explicit intent, current revision and affected records. Confirm with a request ID. Store a digest and compact result to handle retries.'
     }
     lookup = component 'Book search and cover review' {
       metadata { source 'src/booksources.cpp' api 'src/booksources.cppm' artwork 'src/coverimage.cpp' artworkApi 'src/coverimage.cppm' editor 'src/booklookup.cpp' editorHeader 'src/booklookup.h' panel 'src/BookSearch.qml' }
-      description 'Query Open Library for works, editions and jacket IDs or Crossref for publication data. Limit network and image sizes. Keep a reviewed image in memory until saved. Pace uncached requests without holding the response cache lock. Dismissal or a new selection cancels queued work and aborts an active reply on its network thread.'
+      description 'Query Open Library for works, exact editions and distinct jackets across batches of 50 editions or Crossref for publication data. Limit network and image sizes. Keep a reviewed image in memory until saved. Pace uncached requests without holding the response cache lock. Dismissal or a new selection cancels queued work and aborts an active reply on its network thread.'
     }
     guidance = component 'Library guidance' {
       metadata { source 'src/librarian.cpp' defaults 'resources/librarian/defaults.json' }
@@ -63,14 +63,14 @@ model {
     }
     core = component 'Catalog and file import' {
       metadata { source 'src/catalog.cpp' api 'src/catalog.cppm' tests 'tests/catalog' }
-      description 'Check library identity before recovery. The desktop reconciles an interrupted import under the publication lock on open or before another import. Commit metadata, embedded position, receipt and optional confirmed release together.'
+      description 'Check library identity before recovery. Reconcile interrupted imports and EPUB cover exchanges under the publication lock. The request receipt determines whether recovery restores the old EPUB or releases it. Commit metadata, embedded position, receipt and optional confirmed release together.'
     }
     epub = component 'EPUB metadata, artwork and positions' {
       metadata { source 'src/epub.cpp' api 'src/epub.cppm' tests 'tests/epub_fixture.h' }
     }
     db = data 'catalog.sqlite' {
       metadata { source 'src/catalog.sql' migration 'src/catalog-v2.sql' }
-      description 'The default Books collection reuses the existing row or receives a stable ID and is stored on the first placement. The v2 catalog adds collection order, preferred files, source observations, shelf notes, release details and curation receipts. The initial migration populated it after verifying an independent copy and restore.'
+      description 'The default Books collection reuses the existing row or receives a stable ID and is stored on the first placement. The v2 catalog adds collection order, preferred files, source observations, shelf notes, release details and curation receipts. Optional tables store edition bibliography and current cover provenance. The initial migration populated it after verifying an independent copy and restore.'
     }
     files = data 'Managed books, attachments and cover images'
     install -> launcher 'make install and its desktop alias register only the two desktop files in the user applications directory'
@@ -84,7 +84,7 @@ model {
     window -> lookup 'Review a local file or a requested search. Single EPUB imports can opt into a lookup by unambiguous ISBN.'
     curation -> lookup 'Request sources and stage cover bytes by SHA-256. Resampling is optional.'
     core -> guidance 'Refresh on creation, desktop open or explicit --refresh-instructions'
-    core -> files 'Save independent cover images by digest and retain the original source for reset'
+    core -> files 'Verify and exchange a staged managed EPUB for a cover edit. Use a shared attachment for protected or unsupported files. Retire only unreferenced old artwork after commit.'
     curation -> core 'Rechecks identity and revisions and commits the edit, generation and receipt in one SQLite transaction. File hashes and EPUB inventories run after the read snapshot closes'
     db -> shelf 'File changes schedule a coalesced generation check with a five-second fallback. Refresh one consistent snapshot. Retain the current collection by ID and the scroll offset. Rebase drafts only when the edited fields do not conflict. Keep conflicting drafts open and guard saves by revision.'
     app -> instances 'Resolve shelf and book launches before creating a window'
@@ -105,7 +105,7 @@ model {
     }
     bookWindow = component 'Library Reader process' {
       metadata { source 'src/ReaderWindow.qml' controls 'src/ReaderControls.qml' themes 'src/ReaderThemes.qml' menu 'src/ActionPopover.qml' surface 'src/readersurface.cpp' surfaceHeader 'src/readersurface.h' shader 'resources/reader/page-turn.frag' tests 'tests/shelf' }
-      description 'Each book owns its Wayland identity, Qt event loop and Vulkan device. Closing it cannot block the shelf on graphics teardown. Restore the display-based window size independently of the saved type size or the density-aware default applied before first layout. Narrow outer taps turn pages. Interior taps and the shared action menu toggle reading controls. Freeform curls begin after the system drag threshold. The shelf and reader share popover components. The appearance grid aligns two type controls and a resettable point size with the six palettes. Indicate the display default under the size. It tints the existing page textures, curl and binding without pagination or new page rasters. All dark themes share the night popovers. The binding fills the hardcover and the fullscreen viewport. Text uses the full available type area at a constant reading size, switching between a spread and one leaf on resize. The directory shares the same binding. ReaderSurface reserves translucent Wayland shadow margins for maximum sheet travel. Only the hardcover receives input. The shader keeps the bend clear of the spine and shades the two faces separately. The same paper contour follows the lifted sheet. The fore-edge has six stepped groups of leaves with separate spread and portrait dimensions. Each palette shades the paper fold separately from the woven spine and lining. The rigid boards end inside the cloth wrap, which projects below them in windowed mode and meets the screen edge in fullscreen. Fullscreen and maximized views paint a backdrop inside the scene and let the curl continue beyond the viewport.'
+      description 'Each book owns its Wayland identity, Qt event loop and Vulkan device. A discrete wheel step turns a spread in reading order. The rendering worker holds a shared EPUB lock until the session ends. Closing it cannot block the shelf on graphics teardown. Restore the display-based window size independently of the saved type size or the density-aware default applied before first layout. Narrow outer taps turn pages. Interior taps and the shared action menu toggle reading controls. Freeform curls begin after the system drag threshold. The shelf and reader share popover components. The appearance grid aligns two type controls and a resettable point size with the six palettes. Indicate the display default under the size. It tints the existing page textures, curl and binding without pagination or new page rasters. All dark themes share the night popovers. The binding fills the hardcover and the fullscreen viewport. Text uses the full available type area at a constant reading size, switching between a spread and one leaf on resize. The directory shares the same binding. ReaderSurface reserves translucent Wayland shadow margins for maximum sheet travel. Only the hardcover receives input. The shader keeps the bend clear of the spine and shades the two faces separately. The same paper contour follows the lifted sheet. The fore-edge has six stepped groups of leaves with separate spread and portrait dimensions. Each palette shades the paper fold separately from the woven spine and lining. The rigid boards end inside the cloth wrap, which projects below them in windowed mode and meets the screen edge in fullscreen. Fullscreen and maximized views paint a backdrop inside the scene and let the curl continue beyond the viewport.'
     }
     pagination = component 'Page cache and reading position' {
       metadata { source 'src/reader.cpp' header 'src/reader.h' index 'src/readerindex.cpp' api 'src/rendering.cppm' tests 'tests/shelf' }
@@ -158,12 +158,12 @@ model {
     shelf -> core 'Loads the catalog, moves selected works or reorders works and collections in generation-checked transactions'
     shelf -> previews 'Publishes source identities and warms the next rows in the direction of travel'
     core -> files 'Records the staged file identity and hash before rename. Rolls back only a verified, uncommitted copy.'
-    core -> epub 'Reads title, author and embedded Calibre position from a staged copy'
+    core -> epub 'Read metadata and Calibre positions. Resolve or add a safe cover slot, retain resource paths and verify the staged image.'
     core -> db 'SQLite serializes short writes. Catalog edits and imports acquire the publication lock first. Reader saves yield to announced edits before taking the SQLite writer slot.'
     previews -> cache 'Reuses scaled covers and writes through an atomic file replacement'
     previews -> files 'Reads managed artwork on a cache miss'
     previews -> epub 'Requests embedded art on a cache miss'
-    epub -> files 'Reads cover bytes without extracting to disk'
+    epub -> files 'Read cover bytes directly from ZIP or replace them in a private staged copy'
   }
 }
 views {

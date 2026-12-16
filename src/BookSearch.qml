@@ -27,6 +27,7 @@ Dialog {
     property string term
     property int offset
     property int nextOffset: -1
+    property int pageSize: 6
     property bool searched: false
 
     function begin(text: string, automatic: bool) {
@@ -68,6 +69,7 @@ Dialog {
         function onResults(page: var) {
             if (!finder.visible) return
             finder.hits = page.items
+            finder.pageSize = page.page_size ?? 6
             finder.nextOffset = page.next_offset ?? -1
             if (finder.hits.length) finder.pick(finder.hits[0])
         }
@@ -191,8 +193,10 @@ Dialog {
             elide: Text.ElideRight
             text: finder.lookup.error || (finder.lookup.busy ? (finder.selected ? "Loading cover…" : "Looking up books…")
                 : !finder.searched ? "Only the text above goes to the selected service."
+                : finder.provider === "covers" && !finder.hits.length ? (finder.nextOffset >= 0
+                    ? "No covers in this group of editions. Try Next." : "No more covers for this work.")
                 : !finder.hits.length ? "No matches. Try a different title, ISBN or provider."
-                : finder.provider === "editions" ? "Open Library editions · select a volume to see its cover"
+                : finder.provider === "covers" ? "Open Library · select an edition to preview its cover"
                 : finder.provider === "crossref" ? "Crossref · publication records without covers"
                 : "Open Library · select a title or browse its editions")
         }
@@ -223,7 +227,7 @@ Dialog {
                 delegate: Rectangle {
                     required property var modelData
                     width: list.width; height: 56
-                    color: finder.selected?.url === modelData.url ? "#e9d6b5" : hit.containsMouse ? "#f7ecda" : "transparent"
+                    color: finder.selected?.url === modelData.url && finder.selected?.cover_id === modelData.cover_id ? "#e9d6b5" : hit.containsMouse ? "#f7ecda" : "transparent"
                     Text {
                         x: 9; y: 7; width: parent.width - 18
                         text: parent.modelData.title
@@ -254,10 +258,10 @@ Dialog {
             y: 249; spacing: 6
             PopoverButton {
                 width: 145; height: 30
-                text: finder.provider === "editions" ? "Back to titles" : "Editions"
-                enabled: finder.provider === "editions" || !!finder.selected?.work
-                onClicked: finder.provider === "editions" ? finder.run("openlibrary",query.text,0)
-                                                          : finder.run("editions",finder.selected.work,0)
+                text: finder.provider === "covers" ? "Back to titles" : "Covers"
+                enabled: finder.provider === "covers" || !!finder.selected?.work
+                onClicked: finder.provider === "covers" ? finder.run("openlibrary",query.text,0)
+                                                          : finder.run("covers",finder.selected.work,0)
             }
             PopoverButton {
                 width: 103; height: 30; text: "Source"
@@ -267,7 +271,7 @@ Dialog {
             PopoverButton {
                 width: 129; height: 30; text: "Previous"
                 enabled: finder.offset > 0 && !finder.lookup.busy
-                onClicked: finder.run(finder.provider,finder.term,Math.max(0,finder.offset - 6))
+                onClicked: finder.run(finder.provider,finder.term,Math.max(0,finder.offset - finder.pageSize))
             }
             PopoverButton {
                 width: 135; height: 30; text: "Next"

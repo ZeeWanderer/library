@@ -1350,6 +1350,15 @@ private:
         QTRY_VERIFY(!shelf.lookup()->busy());
         QVERIFY(!shelf.lookup()->selected().key().isEmpty());
         QVERIFY(QFile::remove(path));
+        // A concurrent preferred-file change must not redirect the pending
+        // cover edit to another edition with the very same shelf artwork.
+        const auto draft = actions->property("subject").toMap();
+        QVERIFY(!draft.value("fileId").toString().isEmpty());
+        auto otherFile = draft;
+        otherFile["fileId"] = "different-file";
+        otherFile["revision"] = draft.value("revision").toLongLong()+1;
+        QVERIFY(QMetaObject::invokeMethod(editor,"refresh",Q_ARG(QVariant,otherFile)));
+        QCOMPARE(actions->property("subject").toMap()["fileId"],draft.value("fileId"));
         auto *findOnline = window->findChild<QQuickItem *>("findBook");
         auto *finder = window->findChild<QObject *>("bookSearch");
         QVERIFY(findOnline && finder);

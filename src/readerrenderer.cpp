@@ -12,6 +12,8 @@ module;
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <stdexcept>
+#include <sys/file.h>
 
 module library.rendering;
 
@@ -64,6 +66,16 @@ ReadingIndex ReaderRenderer::open(const QString &path, PageLayout layout,
                                  const QString &location, const Preview &preview)
 {
     if (stop) return {};
+    // Hold a shared lock across page requests. Replacing an archive while
+    // MuPDF is paging would invalidate this session's page index.
+    if (path.endsWith(".epub",Qt::CaseInsensitive) && openBook.fileName() != path) {
+        openBook.close();
+        openBook.setFileName(path);
+        if (!openBook.open(QIODevice::ReadOnly) || ::flock(openBook.handle(),LOCK_SH | LOCK_NB)) {
+            openBook.setFileName({});
+            throw std::runtime_error("Cannot open this book while its file is being updated.");
+        }
+    }
     const QFileInfo file(path);
     if (source != file || source.size() != file.size() ||
         source.metadataChangeTime() != file.metadataChangeTime()) stream.reset();

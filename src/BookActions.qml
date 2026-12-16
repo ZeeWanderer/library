@@ -173,7 +173,9 @@ Item {
         // different edits. The catalog still checks that revision at commit.
         function refresh(current: var) {
             const before = actions.subject
-            if (cover && before.coverKey !== current.coverKey) return
+            // Two editions can share a jacket. A draft belongs to the file
+            // the user chose, even when its replacement looks identical.
+            if (cover && (before.fileId !== current.fileId || before.coverKey !== current.coverKey)) return
             const fields = { title: titleField, author, series, sequence }
             for (const key in fields) {
                 const draft = fields[key].text
@@ -247,8 +249,7 @@ Item {
                     }
                     x: snap(editor.contentItem.parent.x + editor.contentItem.x + jacket.x, box.x + (box.width - width) / 2)
                     y: snap(editor.contentItem.parent.y + editor.contentItem.y + jacket.y, box.y + (box.height - height) / 2)
-                    readonly property string key: (editor.cover === "reset" ? actions.subject?.originalCoverKey
-                                                                           : actions.subject?.coverKey) || ""
+                    readonly property string key: actions.subject?.coverKey || ""
                     source: editor.visible ? editor.picture || (key
                             ? "image://covers/" + key + "-" + boxWidth + "x" + boxHeight : "") : ""
                     mipmap: !!editor.picture
@@ -301,13 +302,15 @@ Item {
                 y: 243; width: 142; height: 34
                 text: "Find online…"
                 enabled: !editor.saving && !actions.shelf.lookup.busy
-                onClicked: finder.begin((titleField.text + " " + author.text).trim(),false)
+                onClicked: finder.begin(actions.subject?.lookupId || (titleField.text + " " + author.text).trim(),false)
             }
             Text {
                 x: 160; y: 243; height: 34
                 width: parent.width - x - (reset.visible ? 143 : 0)
                 verticalAlignment: Text.AlignVCenter
-                text: actions.shelf.lookup.error || ("Collection · " + (actions.subject?.section || ""))
+                text: actions.shelf.lookup.error || (editor.cover
+                      ? (actions.subject?.epub ? "Update EPUB if safe" : "Shelf cover only")
+                      : "Collection · " + (actions.subject?.section || ""))
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: actions.shelf.lookup.error ? "#9e3722" : "#774c2a"
@@ -318,12 +321,12 @@ Item {
                 objectName: "resetCover"
                 anchors.right: parent.right
                 y: 243; width: 135; height: 34
-                visible: !!editor.cover || !!actions.subject?.customCover
+                visible: !!editor.cover
                 enabled: !editor.saving && !actions.shelf.lookup.busy
-                text: editor.cover ? "Undo cover" : "Restore cover"
+                text: "Undo cover"
                 onClicked: {
                     actions.shelf.lookup.clear()
-                    editor.selectCover(editor.cover ? "" : "reset","")
+                    editor.selectCover("","")
                 }
             }
             Row {

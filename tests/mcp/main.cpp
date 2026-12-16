@@ -12,9 +12,11 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <sys/file.h>
 
 import library.booksources;
 import library.catalog;
+import library.epub;
 import library.coverimage;
 
 class McpTest final : public QObject {
@@ -26,6 +28,19 @@ private slots:
             {{"size",1},{"entries",Array{Object{{"key","/books/OL81M"},{"title","No ISBN"}}}}},0);
         QCOMPARE(missing["items"][0]["edition"],"OL81M");
         QVERIFY(!missing["items"][0].toObject().contains("isbn"));
+        const Object edition{{"key","/books/OL81M"},{"title","Novel"},{"covers",Array{-1,55,55,89}},
+                             {"publishers",Array{"Avon"}},{"works",Array{Object{{"key","/works/OL53W"}}}}};
+        // An unusable record must not hide a later complete edition.
+        Array editions{Object{{"key","/books/OL80M"},{"covers",Array{55}}}};
+        for (int i=0; i<48; ++i) editions.append(Object{{"key","/books/OL82M"},{"title","No cover"}});
+        editions.append(edition);
+        const auto gallery = BookSources::parse("covers",{{"size",51},{"entries",editions}},0);
+        QCOMPARE(gallery["items"].toArray().size(),2);
+        QCOMPARE(gallery["items"][0]["cover_id"],55);
+        QCOMPARE(gallery["items"][1]["cover_id"],89);
+        QCOMPARE(gallery["items"][1]["publisher"],"Avon");
+        QCOMPARE(gallery["items"][1]["work"],"OL53W");
+        QCOMPARE(gallery["next_offset"],50);
         const auto crossref = BookSources::parse("crossref",Object{{"message",
             Object{{"total-results",8},{"items",Array{Object{{"title",Array{"Example"}},
                 {"published",Object{{"date-parts",Array{Array{2024,3}}}}}}}}}}},0);
@@ -82,30 +97,109 @@ private slots:
         Object args{{"library_id",library},{"work_id",book.workId},{"expected_revision",book.revision},
                     {"patch",Object{{"cover",key},{"title","New title"}}}};
         auto proposed = server.call("update_metadata",args);
-        QCOMPARE(proposed["file_changes"][0]["sha256"],key);
+        QCOMPARE(proposed["file_changes"][0]["action"],"replace_epub_cover");
+        QCOMPARE(proposed["file_changes"][0]["file_id"],file);
+        QCOMPARE(proposed["file_changes"][0]["format"],"png");
+        QCOMPARE(readEpub(book.path,true).cover,data.data());
         QVERIFY(!catalog.books().first().customCover);
         args["preview_token"] = proposed["preview_token"];
         args["request_id"] = "cover-apply";
         Session other(root);
         other.call("update_metadata",args,true);
+        QFile reading(book.path);
+        QVERIFY(reading.open(QIODevice::ReadOnly));
+        QCOMPARE(::flock(reading.handle(),LOCK_SH | LOCK_NB),0);
+        server.call("update_metadata",args,true);
+        reading.close();
         const auto saved = server.call("update_metadata",args);
         QCOMPARE(other.call("update_metadata",args),saved);
         auto updated = catalog.books().first();
         QVERIFY(updated.customCover);
-        QVERIFY(QFileInfo::exists(updated.coverPath));
+        QVERIFY(updated.coverPath.isEmpty());
         QCOMPARE(updated.title,"New title");
         QCOMPARE(updated.revision,book.revision+1);
-        QCOMPARE(updated.originalCoverKey,book.coverKey);
+        QVERIFY(updated.coverKey != book.coverKey);
+        QCOMPARE(readEpub(path,true).cover,data.data());
+        const auto replaced = readEpub(updated.path,true).cover;
+        QCOMPARE(QImage::fromData(replaced).height(),400);
+        QVERIFY(QDir(root + "/attachments/covers").entryList(QDir::AllEntries|QDir::NoDotAndDotDot).isEmpty());
+        QVERIFY(!QFileInfo::exists(root + "/.publish-pending.json"));
         result = server.call("inspect_book",details);
-        QCOMPARE(result["custom_cover"].toObject()["sha256"],key);
-        QCOMPARE(result["files"][0]["quality"],quality);
+        QCOMPARE(result["custom_cover"].toObject()["sha256"],proposed["file_changes"][0]["sha256"]);
+        QCOMPARE(result["custom_cover"].toObject()["storage"],"epub");
+        QCOMPARE(result["files"][0]["quality"]["epub"]["images"],1);
+        QCOMPARE(result["files"][0]["quality"]["matches_import"],false);
+        QCOMPARE(result["files"][0]["quality"]["current_sha256"],result["custom_cover"].toObject()["epub_sha256"]);
+        QCOMPARE(server.call("preview_cover",{{"work_id",book.workId}})["sha256"],result["custom_cover"].toObject()["sha256"]);
         server.call("preview_cover",{{"work_id",book.workId},{"file_id","wrong"}},true);
         const Object reset{{"library_id",library},{"work_id",book.workId},{"expected_revision",updated.revision},
                            {"patch",Object{{"cover","reset"}}}};
-        server.call("update_metadata",server.preview("update_metadata",reset));
-        QVERIFY(!catalog.books().first().customCover);
-        QCOMPARE(catalog.books().first().coverKey,book.coverKey);
-        QVERIFY(QFileInfo::exists(updated.coverPath));
+        server.call("update_metadata",reset,true);
+
+        Object dataPatch{{"edition_id",book.editionId},{"isbn","0-306-40615-2"},
+                         {"openlibrary_work","OL123W"},{"openlibrary_edition","OL75M"},{"publisher","A press"}};
+        auto edit = reset;
+        edit["patch"] = Object{{"bibliography",dataPatch}};
+        server.call("update_metadata",server.preview("update_metadata",edit));
+        const auto info = server.call("inspect_book",details)["files"][0]["bibliography"].toObject();
+        QCOMPARE(info["publisher"],"A press");
+        QCOMPARE(info["isbn"],"9780306406157");
+        QCOMPARE(catalog.books().first().lookupId,"OL75M");
+        edit["expected_revision"] = updated.revision + 1;
+        for (const Object bad : {Object{{"edition_id","other"},{"isbn","9780306406157"}},
+                                 Object{{"edition_id",book.editionId},{"isbn","9780306406158"}},
+                                 Object{{"edition_id",book.editionId},{"openlibrary_work","OL123M"}}}) {
+            edit["patch"] = Object{{"bibliography",bad}};
+            server.call("update_metadata",edit,true);
+        }
+        edit["patch"] = Object{{"bibliography",Object{{"edition_id",book.editionId},{"publisher",""}}}};
+        server.call("update_metadata",server.preview("update_metadata",edit));
+        const auto merged = server.call("inspect_book",details)["files"][0]["bibliography"].toObject();
+        QVERIFY(!merged.contains("publisher"));
+        QCOMPARE(merged["isbn"],"9780306406157");
+        QCOMPARE(readEpub(book.path,true).cover,replaced);
+    }
+
+    void sharedShelfCover()
+    {
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("library");
+        const auto library = Catalog::create(root);
+        Catalog db(root);
+        Curation editor(root,false);
+        for (auto title : {"A.pdf","B.pdf"}) {
+            QFile file(tmp.filePath(title));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(title);
+            file.close();
+            db.importFile({file.fileName(),"Books"});
+        }
+        auto replace = [&](const Book &book, Qt::GlobalColor color) {
+            QImage pixel(12,20,QImage::Format_RGB32);
+            pixel.fill(color);
+            QBuffer buffer;
+            buffer.open(QIODevice::WriteOnly);
+            QVERIFY(pixel.save(&buffer,"PNG"));
+            const auto art = CoverImage::decode(buffer.data(),"local");
+            editor.stage(art);
+            Object args{{"library_id",library},{"work_id",book.workId},{"expected_revision",book.revision},
+                         {"patch",Object{{"cover",art.key()}}}};
+            const auto plan = editor.call("update_metadata",args);
+            QCOMPARE(plan["file_changes"][0]["action"],"shelf_only");
+            args["preview_token"] = plan["preview_token"];
+            args["request_id"] = QUuid::createUuid().toString();
+            editor.call("update_metadata",args);
+        };
+        replace(db.books().first(),Qt::red);
+        replace(db.books().last(),Qt::red);
+        const auto shared = db.books().first().coverPath;
+        QVERIFY(!shared.isEmpty());
+        QCOMPARE(db.books().last().coverPath,shared);
+        replace(db.books().first(),Qt::blue);
+        QVERIFY(QFileInfo::exists(shared));
+        replace(db.books().last(),Qt::blue);
+        QVERIFY(!QFileInfo::exists(shared));
+        QVERIFY(QFileInfo::exists(db.books().first().coverPath));
     }
 
     void projections()

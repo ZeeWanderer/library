@@ -15,6 +15,7 @@ public:
     static CoverImage fromFile(const QString &path);
     static CoverImage decode(QByteArray bytes, const QString &source);
     CoverImage optimized(int maxEdge, int quality) const;
+    CoverImage forSlot(const QString &format) const;
     QString key() const { return digest; }
     QString path() const;
     QJsonObject details() const;

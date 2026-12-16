@@ -1,6 +1,8 @@
 #include "../epub_fixture.h"
 
 #include <QCryptographicHash>
+#include <QBuffer>
+#include <QImage>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -14,6 +16,7 @@
 #include <cstdlib>
 
 import library.catalog;
+import library.coverimage;
 import library.epub;
 
 static Import releaseImport(const QString &source)
@@ -42,6 +45,116 @@ void execute(const QString &root, const QString &sql, int expectedCount = -1)
 class CatalogTest final : public QObject {
     Q_OBJECT
 private slots:
+    void artworkSlots()
+    {
+        QTemporaryDir temp;
+        const auto novel = temp.filePath("novel.epub");
+        writeNovel(novel,true);
+        const auto original = readEpub(novel,false,true);
+        const auto missing = planEpubCover(novel,"jpg");
+        QVERIFY(missing.add);
+        QVERIFY(missing.updatedPackage.contains("cover-image"));
+        writeEpubCover(novel,missing,"new jacket");
+        QCOMPARE(readEpub(novel,true).cover,"new jacket");
+        const auto updated = readEpub(novel,false,true);
+        QCOMPARE(updated.spine,original.spine);
+        QCOMPARE(updated.locator,original.locator);
+        QCOMPARE(updated.timestamp,original.timestamp);
+        const auto again = planEpubCover(novel,"jpg");
+        QVERIFY(!again.add);
+        QVERIFY(again.updatedPackage.isEmpty());
+        writeEpubCover(novel,again,"next jacket");
+        QCOMPARE(epubInventory(novel)["images"],1);
+
+        const auto book = temp.filePath("book.epub");
+        QList<QPair<QByteArray,QByteArray>> files{
+            {"mimetype","application/epub+zip"},
+            {"META-INF/container.xml","<container><rootfile full-path='OPS/book.opf'/></container>"},
+            {"OPS/book.opf","<package version='2.0' xmlns='http://www.idpf.org/2007/opf'>"
+             "<metadata><meta name='cover' content='images/cover.jpg'/></metadata><manifest>"
+             "<item id='cover.jpg' href='images/cover.jpg' media-type='image/jpeg'/>"
+             "<item id='page' href='a.xhtml' media-type='application/xhtml+xml'/></manifest>"
+             "<spine><itemref idref='page'/></spine></package>"},
+            {"OPS/a.xhtml","<html><body><img src='images/cover.jpg'/></body></html>"},
+            {"OPS/images/cover.jpg","original"}};
+        writeEpub(book,files);
+        QCOMPARE(readEpub(book,true).cover,"original");
+        const auto repair = planEpubCover(book,"jpg");
+        QVERIFY(!repair.add);
+        QVERIFY(repair.updatedPackage.contains("content=\"cover.jpg\""));
+        writeEpubCover(book,repair,"edited");
+        QCOMPARE(readEpub(book,true).cover,"edited");
+        QCOMPARE(readEpub(book,false,true).spine,QStringList{"OPS/a.xhtml"});
+        auto conflicting = files;
+        conflicting[2].second.replace("</manifest>","<item id='other' href='other.png' media-type='image/png' "
+                                      "properties='cover-image'/></manifest>");
+        conflicting.append(qMakePair(QByteArray("OPS/other.png"),QByteArray("other")));
+        const auto ambiguous = temp.filePath("conflicting.epub");
+        writeEpub(ambiguous,conflicting);
+        QCOMPARE(planEpubCover(ambiguous,"jpg").reason,"Ambiguous cover declaration");
+
+        auto repeatedImage = files;
+        repeatedImage[3].second.replace("</body>","<img src='./images/cover.jpg'/></body>");
+        const auto reused = temp.filePath("reused.epub");
+        writeEpub(reused,repeatedImage);
+        QVERIFY(!planEpubCover(reused,"jpg").reason.isEmpty());
+
+        auto shared = files;
+        shared[2].second.replace("</manifest>","<item id='second' href='b.xhtml' media-type='application/xhtml+xml'/></manifest>");
+        shared[2].second.replace("</spine>","<itemref idref='second'/></spine>");
+        shared.append(qMakePair(QByteArray("OPS/b.xhtml"),QByteArray("<svg><image href='./images/cover.jpg'/></svg>")));
+        const auto repeated = temp.filePath("shared.epub");
+        writeEpub(repeated,shared);
+        QVERIFY(!planEpubCover(repeated,"jpg").reason.isEmpty());
+        files.append(qMakePair(QByteArray("META-INF/signatures.xml"),QByteArray("signed")));
+        const auto protectedBook = temp.filePath("signed.epub");
+        writeEpub(protectedBook,files);
+        QVERIFY(!planEpubCover(protectedBook,"jpg").reason.isEmpty());
+    }
+
+    void interruptedCover()
+    {
+        // Block SQLite COMMIT after publication, then kill the editor. On
+        // reopening, the missing receipt must restore the exact input bytes.
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("library");
+        Catalog::create(root);
+        const auto source = tmp.filePath("book.epub");
+        writeNovel(source,true);
+        const auto file = Catalog(root).importFile({source,"Books"});
+        const auto path = Catalog(root).filePath(file);
+        const auto marker = root + "/.publish-pending.json";
+        auto content = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const auto original = content(path);
+        QVERIFY(!original.isEmpty());
+        {
+            auto reader = QSqlDatabase::addDatabase("QSQLITE","cover-snapshot");
+            reader.setDatabaseName(root + "/catalog.sqlite");
+            QVERIFY(reader.open());
+            QVERIFY(reader.transaction());
+            QSqlQuery snapshot(reader);
+            QVERIFY(snapshot.exec("SELECT id FROM library") && snapshot.next());
+            snapshot.finish();
+            QProcess child;
+            child.start(QCoreApplication::applicationFilePath(),{"--cover",root});
+            QVERIFY(child.waitForStarted());
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(marker) && content(path) != original,2000);
+            child.kill();
+            QVERIFY(child.waitForFinished());
+            QVERIFY(reader.rollback());
+        }
+        QSqlDatabase::removeDatabase("cover-snapshot");
+        Catalog reopened(root);
+        QCOMPARE(content(reopened.filePath(file)),original);
+        QVERIFY(!QFileInfo::exists(marker));
+        QVERIFY(!reopened.books().first().customCover);
+        QCOMPARE(reopened.books().first().revision,1);
+        QVERIFY(QDir(root).entryList({".cover-*"},QDir::Files|QDir::Hidden).isEmpty());
+    }
+
     void textLocation()
     {
         QTemporaryDir temp;
@@ -663,6 +776,25 @@ int main(int argc, char **argv)
         Catalog catalog(app.arguments().at(2));
         catalog.importFile(releaseImport(app.arguments().at(3)));
         std::_Exit(0);
+    }
+    if (argc == 3 && app.arguments().at(1) == "--cover") {
+        const auto root = app.arguments().at(2);
+        Catalog db(root);
+        const auto book = db.books().first();
+        Curation editor(root,false);
+        QImage pixel(12,20,QImage::Format_RGB32);
+        pixel.fill(Qt::red);
+        QBuffer buffer;
+        buffer.open(QIODevice::WriteOnly);
+        if (!pixel.save(&buffer,"PNG")) return 1;
+        const auto art = CoverImage::decode(buffer.data(),"local");
+        editor.stage(art);
+        QJsonObject args{{"library_id",db.id()},{"work_id",book.workId},{"expected_revision",book.revision},
+                         {"patch",QJsonObject{{"cover",art.key()}}}};
+        args["preview_token"] = editor.call("update_metadata",args)["preview_token"];
+        args["request_id"] = "crash";
+        editor.call("update_metadata",args);
+        return 0;
     }
     CatalogTest test;
     return QTest::qExec(&test, argc, argv);

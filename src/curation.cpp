@@ -10,6 +10,7 @@ module;
 #include <QJsonObject>
 #include <QLockFile>
 #include <QSqlQuery>
+#include <QRegularExpression>
 #include <QSqlRecord>
 #include <QUrl>
 #include <QUuid>
@@ -177,9 +178,10 @@ static Array toolSchemas(bool readOnly)
         "Notes, progress and imported metadata are opt-in.",
         {{"work_id",id},{"work_ids",Object{{"type","array"},{"minItems",1},{"maxItems",10},{"items",id}}},
          {"include_notes",boolean()},{"include_progress",boolean()},{"include_origin",boolean()},{"include_quality",boolean()}});
-    add("search_book_sources","Send only query to one public catalog. Use openlibrary for ISBN or title and author, "
-        "editions for an OL…W work ID, crossref for publisher dates and DOIs. Verify editions and dates before edits.",
-        {{"provider",Object{{"type","string"},{"enum",Array{"openlibrary","editions","crossref"}}}},
+    add("search_book_sources","Send only query to one public catalog. Use openlibrary for ISBN, title and author or exact OL…M ID. "
+        "Pass OL…W to covers for distinct jackets from 50 editions per page or editions for all records. "
+        "Follow next_offset even on empty pages. Crossref has metadata only.",
+        {{"provider",Object{{"type","string"},{"enum",Array{"openlibrary","editions","covers","crossref"}}}},
          {"query",string()},{"offset",number(9990)}},{"provider","query"});
     add("preview_cover","Show current art by work_id, an embedded EPUB cover by work_id and file_id, or download an Open Library "
         "cover_id. For a local JPEG/PNG place a copy at cache/cover-candidates/<sha256> and pass candidate_sha256. "
@@ -197,12 +199,16 @@ static Array toolSchemas(bool readOnly)
     add("manage_collections","List ordered collections with no patch. Books is the fixed first collection for all formats. Patch a custom collection's name or position by section_id with library_id and expected_revision. Omit section_id to create using generation as expected_revision.",
         combined(page,combined(change,{{"section_id",id},{"patch",object({{"name",string()},{"position",number()}})}})),{},true);
     const Object tags{{"type","array"},{"items",string(120)},{"maxItems",64}};
-    add("update_metadata","Patch one work. Set cover to the staged preview_cover sha256 or reset to restore original art. "
+    const auto bibliography = object({{"edition_id",id},{"isbn",string(32,0)},{"publisher",string(256,0)},
+        {"published",string(64,0)},{"language",string(48,0)},{"openlibrary_work",string(18,0)},
+        {"openlibrary_edition",string(18,0)}},{"edition_id"});
+    add("update_metadata","Patch one work. Use bibliography with edition_id for verified publication details. "
+        "Set cover to a staged preview_cover SHA-256. Check file_changes for EPUB replacement or shelf-only art. "
         "Use section_id for placement, position for order, sequence for labels like 10.5. Empty optional text or tags clears that field.",
         combined(change,{{"work_id",id},{"patch",object({
             {"title",string(1024)},{"author",string(1024,0)},{"series",string(512,0)},{"sequence",string(64,0)},
             {"notes",string(16384,0)},{"curation_note",string(16384,0)},{"tags",tags},{"position",number()},
-            {"release_watch",watch},{"section_id",id},{"preferred_file",id},{"cover",string(64)}})}}),
+            {"release_watch",watch},{"section_id",id},{"preferred_file",id},{"cover",string(64,64)},{"bibliography",bibliography}})}}),
         {"library_id","work_id","expected_revision","patch"},true);
     add("update_releases","Patch a pending release by release_id or create using generation as expected_revision. Supply title, kind, release_date (YYYY, YYYY-MM or YYYY-MM-DD), source_url and last_checked (YYYY-MM-DD) for new entries. For shelf_id patch only release_watch.",
         combined(change,{{"release_id",id},{"shelf_id",id},{"patch",object({
@@ -291,9 +297,10 @@ QJsonObject Curation::call(const QString &tool, const Object &args)
         } else {
             Catalog db(root,Catalog::Access::ReadOnly,libraryId);
             const QString work = args["work_id"].toString();
+            const auto selected = db.coverDetails(work)["file_id"].toString();
             auto files = db.query("SELECT f.id,w.cover_path,w.revision FROM work w JOIN edition e ON e.work_id=w.id "
                                   "JOIN book_file f ON f.edition_id=e.id WHERE w.id=? "
-                                  "ORDER BY (f.id=w.preferred_file) DESC,f.id",{work});
+                                  "ORDER BY (f.id=?) DESC,(f.id=w.preferred_file) DESC,f.id",{work,selected});
             while (files.next()) {
                 const auto id = files.value(0).toString();
                 if (args.contains("file_id") && args["file_id"] != id) continue;
@@ -344,17 +351,27 @@ QJsonObject Curation::call(const QString &tool, const Object &args)
     Catalog db(root,apply ? Catalog::Access::Curation : Catalog::Access::ReadOnly);
     if (db.id() != libraryId || db.root.absolutePath() != root)
         fail("The library changed. Restart the connection.");
+    if (apply) {
+        db.checkIdentity();
+        db.recoverPublication();
+    }
+    Catalog::CoverEdit artwork;
     Object result;
     db.query(apply ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
-        result = edit ? change(db,tool,args) : read(db,tool,args);
+        result = edit ? change(db,tool,args,artwork) : read(db,tool,args);
         result["library_id"] = libraryId;
         if (!result.contains("generation"))
             result["generation"] = db.generation();
         db.query("COMMIT");
     } catch (...) {
         db.connection.db.rollback();
+        if (apply) db.recoverPublication();
         throw;
+    }
+    if (apply && !artwork.retire.isEmpty()) {
+        db.recoverPublication();
+        db.releaseCovers(artwork.retire);
     }
     if (tool == "inspect_book" && args["include_quality"].toBool()) {
         if (args.contains("work_id")) {
@@ -462,7 +479,10 @@ QJsonObject Curation::inspect(Catalog &db, const QString &id, const Object &args
     const auto art = db.coverDetails(id);
     if (!art.isEmpty()) work["custom_cover"] = art;
     Array files;
+    const bool hasBibliography = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bibliography'").next();
     QString filesSql = "SELECT f.id file_id,e.id edition_id,f.original_name,f.size,o.original_path ";
+    if (hasBibliography)
+        filesSql += ",(SELECT fields FROM bibliography WHERE edition_id=e.id) bibliography ";
     if (args["include_origin"].toBool())
         filesSql += ",coalesce(o.metadata,'{}') metadata ";
     if (args["include_quality"].toBool())
@@ -473,6 +493,10 @@ QJsonObject Curation::inspect(Catalog &db, const QString &id, const Object &args
     while (rows.next()) {
         auto file = row(rows);
         const auto fileId = file["file_id"].toString();
+        if (hasBibliography) {
+            const auto fields = QJsonDocument::fromJson(file.take("bibliography").toString().toUtf8()).object();
+            if (!fields.isEmpty()) file["bibliography"] = fields;
+        }
         if (!args["include_quality"].toBool())
             file["available"] = !db.filePath(fileId).isEmpty();
         if (args["include_progress"].toBool()) {
@@ -559,7 +583,7 @@ QJsonObject Curation::read(Catalog &db, const QString &tool, const Object &args)
     return pageResult(results,total,offset,limit);
 }
 
-QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &args) const
+QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &args, Catalog::CoverEdit &artwork) const
 {
     const bool apply = args.contains("preview_token");
     const auto request = args["request_id"].toString();
@@ -660,15 +684,51 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
             fail("Use reconcile_holdings to record an acquisition.");
     }
     Object diff;
+    auto fields = patch.take("bibliography").toObject();
+    const auto edition = fields.take("edition_id").toString();
+    Object bibliography;
+    if (!edition.isEmpty()) {
+        if (!db.query("SELECT 1 FROM edition WHERE id=? AND work_id=?",{edition,id}).next())
+            fail("Choose an edition belonging to this work.");
+        if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bibliography'").next()) {
+            auto prior = db.query("SELECT fields FROM bibliography WHERE edition_id=?",{edition});
+            if (prior.next()) bibliography = QJsonDocument::fromJson(prior.value(0).toByteArray()).object();
+        }
+        const auto previous = bibliography;
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            auto value = it.value().toString().trimmed();
+            const auto key = it.key();
+            if (value.isEmpty()) {
+                bibliography.remove(key);
+                continue;
+            }
+            if (key == "isbn") {
+                value = normalizedIsbn(value);
+                if (value.isEmpty()) fail("Supply a valid ISBN-10 or ISBN-13.");
+            } else if (key.startsWith("openlibrary_")) {
+                static const QRegularExpression pattern("^OL[0-9]{1,15}[WM]$");
+                if (!pattern.match(value).hasMatch() || !value.endsWith(key == "openlibrary_work" ? 'W' : 'M'))
+                    fail("Supply an OL…W work ID or OL…M edition ID in the corresponding field.");
+            }
+            bibliography[key] = value;
+        }
+        if (bibliography != previous)
+            diff["bibliography"] = Object{{"edition_id",edition},{"from",previous},{"to",bibliography}};
+    }
     const auto cover = patch.take("cover").toString();
-    const bool reset = cover == "reset";
+    Object publication;
+    auto image = staged;
     if (!cover.isEmpty()) {
-        const auto previous = db.coverDetails(id);
-        if (reset && previous.isEmpty()) fail("This work already uses its original cover.");
-        if (!reset && cover != staged.key())
+        if (cover != staged.key())
             fail("Preview the cover again and supply its sha256 in this session.");
-        if (!reset && previous["sha256"] == cover) fail("This cover is already selected.");
-        diff["cover"] = Object{{"from",previous},{"to",reset ? Object{} : staged.details()}};
+        const auto preferred = patch.value("preferred_file").toString(before["preferred_file"].toString());
+        publication = db.planCover(id,preferred,image,artwork);
+        const auto previous = db.coverDetails(id);
+        if (previous["sha256"] == image.key() && previous["storage"].isString() &&
+            previous["file_id"].toString() == publication["file_id"].toString() &&
+            previous["epub_sha256"].toString() == publication["source_sha256"].toString())
+            fail("This cover is already selected.");
+        diff["cover"] = Object{{"from",previous},{"to",image.details()}};
     }
     for (auto field = patch.begin(); field != patch.end(); ++field) {
         if (field.value() != before.value(field.key()))
@@ -681,9 +741,7 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
     const auto next = create ? qint64(1) : expected + 1;
     Object preview{{key,id},{"action",close ? "acquire" : create ? "create" : "update"},
                    {"changes",diff},{"context",context},{"file_changes",Array{}}};
-    if (!cover.isEmpty() && !reset)
-        preview["file_changes"] = Array{Object{{"action","store_or_reuse_cover"},{"sha256",cover},
-                                                {"bytes",staged.bytes().size()}}};
+    if (!cover.isEmpty()) preview["file_changes"] = Array{publication};
     const auto token = QString::fromLatin1(digest({{"intent",intent},{"preview",preview}}).toHex());
     if (!apply) {
         preview["preview_token"] = token;
@@ -704,7 +762,14 @@ QJsonObject Curation::change(Catalog &db, const QString &tool, const Object &arg
         if (patch.contains("section_id"))
             db.ensureDestination(patch["section_id"].toString());
         if (!cover.isEmpty())
-            db.writeCover(id,reset ? nullptr : &staged);
+            db.writeCover(id,image,publication,request,artwork);
+        if (diff.contains("bibliography")) {
+            db.query("CREATE TABLE IF NOT EXISTS bibliography (edition_id TEXT PRIMARY KEY REFERENCES edition,"
+                     "fields TEXT NOT NULL CHECK(json_type(fields)='object')) STRICT");
+            if (bibliography.isEmpty()) db.query("DELETE FROM bibliography WHERE edition_id=?",{edition});
+            else db.query("INSERT INTO bibliography VALUES (?,?) ON CONFLICT(edition_id) DO UPDATE SET fields=excluded.fields",
+                          {edition,QString::fromUtf8(json(bibliography))});
+        }
         QStringList sets{"revision=revision+1"};
         QVariantList values;
         for (auto field = patch.begin(); field != patch.end(); ++field) {

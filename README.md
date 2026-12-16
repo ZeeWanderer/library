@@ -4,11 +4,11 @@
 <h1 align="center">Library</h1>
 <p align="center">A wooden bookshelf and ebook reader for KDE Plasma on Wayland.</p>
 
-Group books into collections, drag them into reading order, and replace covers without changing the files.
+Group books into collections and drag them into reading order. New covers travel with supported EPUBs. Other formats use shelf artwork.
 
 ![The Golden Age collection on three wooden shelves](docs/images/golden-age.png)
 
-Read EPUB, FB2, and MOBI books from the shelf or open files directly. Turn pages by dragging a corner or pressing the arrow keys.
+Read EPUB, FB2, and MOBI books from the shelf or open files directly. Turn pages by dragging a corner, scrolling the mouse wheel or pressing the arrow keys.
 
 ![A page turning in Dune with the reader's white theme](docs/images/page-turn.png)
 

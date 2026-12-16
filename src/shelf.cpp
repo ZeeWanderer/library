@@ -97,7 +97,7 @@ QVariantList Shelf::entriesFor(const QString &section) const
         result.append(QVariantMap{{"title",book.title},{"author",book.author},{"fileId",book.fileId},
                                   {"workId",book.workId},{"revision",book.revision},{"section",book.section},
                                   {"coverKey",book.coverKey},{"customCover",book.customCover},
-                                  {"originalCoverKey",book.originalCoverKey},
+                                  {"lookupId",book.lookupId},
                                   {"series",book.series},{"sequence",book.sequence},
                                   {"epub",book.path.endsWith(".epub",Qt::CaseInsensitive)},
                                   {"available",!book.path.isEmpty()},{"isNew",newBooks.contains(book.workId)}});

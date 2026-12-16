@@ -1,6 +1,7 @@
 module;
 
 #include <QDir>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSqlDatabase>
@@ -12,6 +13,7 @@ module;
 
 export module library.catalog;
 import library.coverimage;
+import library.epub;
 
 export struct Import {
     QString source;
@@ -29,7 +31,7 @@ export struct Book {
     qint64 revision = 0;
     QString coverKey;
     bool customCover = false;
-    QString originalCoverPath, originalCoverKey;
+    QString lookupId;
 };
 
 export struct Collection { QString id, name; qint64 revision; };
@@ -69,7 +71,18 @@ private:
     friend class Curation;
     bool hasCoverChoices() const;
     QJsonObject coverDetails(const QString &work) const;
-    void writeCover(const QString &work, const CoverImage *image);
+    // Both inode locks must live through SQLite commit or rollback.
+    struct CoverEdit {
+        QFile original, replacement;
+        EpubCover slot;
+        QStringList retire;
+    };
+    QJsonObject planCover(const QString &work, const QString &preferred, CoverImage &image, CoverEdit &edit) const;
+    void writeCover(const QString &work, const CoverImage &image, const QJsonObject &plan,
+                    const QString &request, CoverEdit &edit);
+    void storeAttachment(const CoverImage &image);
+    void recoverCover(const QJsonObject &record);
+    void releaseCovers(const QStringList &paths);
     void writeReaderState(const QString &fileId, const std::function<void()> &write);
     void editShelf(qint64 expectedGeneration, const std::function<bool()> &edit);
     void recordAcquisition(const QString &release, qint64 revision, const QString &file);
@@ -110,5 +123,5 @@ private:
     QJsonObject search(Catalog &catalog, const QJsonObject &args) const;
     QJsonObject inspect(Catalog &catalog, const QString &id, const QJsonObject &args) const;
     QJsonObject read(Catalog &catalog, const QString &tool, const QJsonObject &args) const;
-    QJsonObject change(Catalog &catalog, const QString &tool, const QJsonObject &args) const;
+    QJsonObject change(Catalog &catalog, const QString &tool, const QJsonObject &args, Catalog::CoverEdit &edit) const;
 };
