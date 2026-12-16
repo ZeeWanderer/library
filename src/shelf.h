@@ -10,8 +10,6 @@
 #include <QUrl>
 #include <functional>
 
-import library.catalog;
-
 class Shelf final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString root READ root NOTIFY changed)

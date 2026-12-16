@@ -18,8 +18,6 @@
 #include <QTemporaryDir>
 #include <QtConcurrent/QtConcurrentRun>
 
-import library.catalog;
-
 class ConcurrentTest final : public QObject {
     Q_OBJECT
 

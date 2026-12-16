@@ -5,6 +5,8 @@
 #include <QQuickAsyncImageProvider>
 #include <QThreadPool>
 
+// This is also the catalog import for shelf.h and its consumers. Duplicate
+// imports produce duplicate Ninja dyndep inputs on incremental module builds.
 import library.catalog;
 
 class CoverResponse;

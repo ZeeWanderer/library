@@ -34,9 +34,7 @@
 #include <qpa/qwindowsysteminterface.h>
 #include <stop_token>
 
-import library.catalog;
 import library.epub;
-import library.rendering;
 
 static QQuickItem *visibleControl(QQuickItem *item, const QString &name)
 {

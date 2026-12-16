@@ -11,7 +11,6 @@
 #include <QQuickWindow>
 #include <QSettings>
 
-import library.catalog;
 import library.mcp;
 
 int main(int argc, char **argv)
