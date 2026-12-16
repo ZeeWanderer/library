@@ -45,23 +45,60 @@ diff managed 'Managed library and one current backup' {
 
     dynamic view reopenLibrary {
       variant sequence
-      title 'Open, recover or upgrade a managed library'
-      managed.ui -> managed.recovery 'Open a selected root without creating a missing catalog'
-      managed.recovery -> managed.catalog 'Inspect format, library identity and schema version'
+      title 'Admit a client or select an upgrade path'
+      managed.ui -> managed.recovery 'Open an existing root without creating a missing catalog'
+      managed.recovery -> managed.catalog 'Read application ID, library ID and portable format before any updates'
+      managed.recovery -> managed.files 'Check for an interrupted upgrade or publication'
       alt {
-        when 'Unknown, damaged or newer format' {
-          managed.ui <- managed.recovery 'Explain the failure and leave the folder untouched'
+        when 'Foreign, unsupported, inconsistent or missing a migration step' {
+          managed.ui <- managed.recovery 'Stop without guessing a layout or downgrading'
         }
-        when 'Supported older format' {
-          managed.recovery -> managed.files 'Acquire exclusive maintenance access and stage a recoverable copy'
-          managed.recovery -> managed.catalog 'Migrate the copy, check foreign keys and integrity, reopen before switching'
+        when 'Client cannot upgrade or recover a pending operation' {
+          managed.ui <- managed.recovery 'Ask to reopen in the desktop application. Leave the source untouched.'
+        }
+        when 'Interrupted file conversion' {
+          managed.recovery -> managed.catalog 'Under exclusive access check the version and matching upgrade receipt'
+          managed.recovery -> managed.files 'Keep the old set before commit or verify the new set after commit. Stop on conflicts.'
+          managed.ui <- managed.recovery 'Recheck compatibility before admitting any client'
+        }
+        when 'Current format' {
+          managed.recovery -> managed.files 'Reconcile pending publications under the publication lock'
+          managed.ui <- managed.recovery 'Admit a shared session. Report missing files separately.'
+        }
+        when 'Only automatic catalog steps remain' {
+          managed.recovery -> managed.catalog 'Lock and recheck the source. Apply ordered steps in one transaction.'
+          managed.recovery -> managed.catalog 'Check identity, target schema, integrity and foreign keys before commit'
+          managed.ui <- managed.recovery 'Reopen the upgraded catalog or report rollback'
         }
         else {
-          managed.recovery -> managed.files 'Reconcile interrupted publication against committed references'
-          managed.files -> managed.catalog 'Protect referenced files and active readers before reclaiming unused data'
+          managed.ui <- managed.recovery 'Preview affected files, required space and recovery plan for explicit approval'
         }
       }
-      managed.ui <- managed.recovery 'Report unavailable files separately from deliberate removals'
+    }
+
+    dynamic view upgradeLibraryFiles {
+      variant sequence
+      title 'Convert a portable file layout without overwriting the source'
+      managed.ui -> managed.recovery 'Approve a specific library, source version and conversion plan'
+      managed.recovery -> managed.files 'Require exclusive access. Drain readers, writes and backups. Resolve pending publications.'
+      managed.recovery -> managed.catalog 'Recheck library ID, version, generation and the approved plan'
+      managed.recovery -> managed.files 'Check paths and free space. Persist an operation ID and a manifest of owned paths.'
+      managed.recovery -> managed.catalog 'Make a consistent local rollback copy including progress and annotations'
+      managed.recovery -> managed.files 'Stage only changed files at fresh paths. Verify live bytes, hashes and references. Sync to disk.'
+      managed.recovery -> managed.catalog 'Rehearse the steps on a copy and reopen it read-only'
+      alt {
+        when 'Source changed or checks failed' {
+          managed.recovery -> managed.files 'Preserve the source and discard only verified, unreferenced outputs of this operation'
+          managed.ui <- managed.recovery 'Report the conflict without switching formats'
+        }
+        else {
+          managed.recovery -> managed.files 'Confirm the source bytes and staged files still match the plan'
+          managed.recovery -> managed.catalog 'Commit references, format, generation and operation receipt in one transaction'
+          managed.recovery -> managed.catalog 'Reopen and verify the active catalog before releasing exclusive access'
+          managed.recovery -> managed.files 'Retire superseded files only after verification. Retain recovery data on failure.'
+          managed.ui <- managed.recovery 'Refresh clients after success or stop for recovery'
+        }
+      }
     }
 
     dynamic view publishMirror {

@@ -124,10 +124,10 @@ diff managed 'Managed library and one current backup' {
       }
       recovery = component 'Open, migrate and verify' {
         #proposed
-        description 'Validate the library ID, format and schema. Check integrity and file references. Recover interrupted operations. Upgrade a verified copy and keep the source available until the new copy reopens.'
+        description 'Check compatibility before admitting clients. Only the desktop can run an ordered upgrade. Separate automatic, additive catalog steps from approved file conversions under exclusive access. Keep the original files and a consistent local catalog copy until the new format reopens and validates.'
       }
       catalog = data 'Versioned SQLite catalog' {
-        description 'catalog.sqlite owns library identity, work, edition and file IDs, relative paths, reading groups and order, provenance, recommendations, release watch, progress and revision checks. Search indexes and thumbnails are rebuildable.'
+        description 'SQLite application_id identifies Library. user_version covers both required tables and the portable file layout. catalog.sqlite owns library identity, work, edition and file IDs, relative paths, reading groups and order, provenance, recommendations, release watch, progress and revision checks. Search indexes and thumbnails are rebuildable.'
         section = data 'Primary section'
         work = data 'Work on the shelf' {
           description 'One stable reading unit. Changing the display title, preferred edition or section does not change its identity.'
@@ -204,8 +204,10 @@ diff managed 'Managed library and one current backup' {
     managed.importer -> managed.files 'Stages bounded, verified copies of selected content'
     managed.ui -> managed.recovery 'Opens a library or checks a restored copy'
     managed.mcp -> managed.recovery 'Checks identity and compatibility before opening'
-    managed.recovery -> managed.catalog 'Checks schema, integrity, references and operation records'
-    managed.recovery -> managed.files 'Reconciles pending, missing and unreferenced files'
+    managed.readers -> managed.recovery 'Hold shared access during managed reading'
+    managed.backup -> managed.recovery 'Pin the live format during backup and validate a separate restore'
+    managed.recovery -> managed.catalog 'Check compatibility and commit the format, references and upgrade receipt together'
+    managed.recovery -> managed.files 'Coordinate maintenance, staged files and recovery of interrupted publications'
     managed.ui -> managed.core 'Browses, curates and displays release notices'
     managed.ui -> managed.backup 'Runs a manual backup or a separate restore'
     managed.mcp -> managed.core 'Queries and proposes or applies revision-checked changes'
@@ -230,7 +232,6 @@ diff managed 'Managed library and one current backup' {
     managed.readers -> calibre.annotations 'Checks path-based viewer positions'
     managed.backup -> managed.catalog 'Captures a consistent database snapshot'
     managed.backup -> managed.files 'Pins and stages all referenced files and original artwork'
-    managed.backup -> managed.recovery 'Validates restored data before activation'
     managed.backup -> transfer 'Sends a validated file set or retrieves a restore'
     transfer -> mirror 'Publishes one verified file set and removes superseded data'
   }

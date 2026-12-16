@@ -41,6 +41,7 @@ namespace {
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 const QStringList formats{"epub","pdf","cbz","fb2","mobi","azw3","djvu","cbr"};
+constexpr int currentFormat = 2;
 const auto pendingName = QStringLiteral(".publish-pending.json");
 
 // A path alone cannot identify a file across a mount or directory swap.
@@ -187,41 +188,14 @@ Catalog::Catalog(const QString &path, bool initialize, Access access, const QStr
         query("INSERT INTO library VALUES (1, ?)", {uuid()});
         query("COMMIT");
     }
-    auto scalar = [this](const QString &sql) {
-        auto result = query(sql);
-        if (!result.next())
-            fail("Missing catalog metadata.");
-        return result.value(0);
-    };
-    const auto version = scalar("PRAGMA user_version").toInt();
-    if (scalar("PRAGMA application_id").toInt() != 0x4c494252 || version < 1 || version > 2)
-        fail("Unrecognized or unsupported library format.");
-    if (!scalar("PRAGMA foreign_keys").toBool())
-        fail("SQLite foreign keys are unavailable.");
-    libraryId = scalar("SELECT id FROM library WHERE singleton=1").toString();
-    if (QUuid(libraryId).isNull())
-        fail("Invalid library identity.");
+    const auto format = inspectFormat();
+    libraryId = format.id;
     if (!expectedId.isEmpty() && libraryId != expectedId)
         fail("The library at this location changed. Reopen it first.");
-    if (version == 1) {
+    if (format.version < currentFormat) {
         if (access != Access::Desktop)
             fail("Open the library in the desktop application to upgrade its catalog first.");
-        QFile upgrade(":/catalog-v2.sql");
-        if (!upgrade.open(QIODevice::ReadOnly))
-            fail(upgrade.errorString());
-        query("BEGIN IMMEDIATE");
-        try {
-            // Another opener may have upgraded while this connection waited.
-            if (scalar("PRAGMA user_version").toInt() == 1) {
-                for (const auto &statement : QString::fromUtf8(upgrade.readAll()).split(';'))
-                    if (!statement.trimmed().isEmpty())
-                        query(statement);
-            }
-            query("COMMIT");
-        } catch (...) {
-            connection.db.rollback();
-            throw;
-        }
+        upgradeCatalog();
     }
     const QFileInfo pending(root.filePath(pendingName));
     if (access == Access::Desktop && (pending.exists() || pending.isSymLink())) {
@@ -233,14 +207,66 @@ Catalog::Catalog(const QString &path, bool initialize, Access access, const QStr
     }
 }
 
-void Catalog::checkIdentity() const
+Catalog::Format Catalog::inspectFormat() const
 {
     if (root.canonicalPath() != root.absolutePath()
         || fileIdentity(root.filePath("catalog.sqlite")) != databaseIdentity)
-        fail("The library folder changed. Reopen it before importing.");
-    auto q = query("SELECT id FROM library WHERE singleton=1");
-    if (!q.next() || q.value(0).toString() != libraryId)
-        fail("The library identity changed. Reopen it before importing.");
+        fail("The library folder changed. Reopen it first.");
+    auto scalar = [this](const QString &sql) {
+        auto result = query(sql);
+        if (!result.next())
+            fail("Missing catalog metadata.");
+        return result.value(0);
+    };
+    const auto version = scalar("PRAGMA user_version").toInt();
+    if (scalar("PRAGMA application_id").toInt() != 0x4c494252 || version < 1 || version > currentFormat)
+        fail("Unrecognized or unsupported library format.");
+    if (!scalar("PRAGMA foreign_keys").toBool())
+        fail("SQLite foreign keys are unavailable.");
+    const auto id = scalar("SELECT id FROM library WHERE singleton=1").toString();
+    if (QUuid(id).isNull())
+        fail("Invalid library identity.");
+    return {version, id};
+}
+
+// Only the additive v1 -> v2 catalog change is automatic. A change to
+// managed files needs a separate, recoverable publication protocol.
+void Catalog::upgradeCatalog()
+{
+    QLockFile lock(root.filePath(".publish.lock"));
+    if (!lock.tryLock(3000))
+        fail("The library is busy.");
+    query("BEGIN IMMEDIATE");
+    try {
+        // A competing opener may have finished while we waited for either lock.
+        const auto source = inspectFormat();
+        if (source.id != libraryId)
+            fail("The library changed before the upgrade. Reopen it first.");
+        if (source.version == 1) {
+            QFile upgrade(":/catalog-v2.sql");
+            if (!upgrade.open(QIODevice::ReadOnly))
+                fail(upgrade.errorString());
+            for (const auto &statement : QString::fromUtf8(upgrade.readAll()).split(';'))
+                if (!statement.trimmed().isEmpty())
+                    query(statement);
+            auto integrity = query("PRAGMA integrity_check");
+            if (!integrity.next() || integrity.value(0).toString() != "ok"
+                || query("PRAGMA foreign_key_check").next())
+                fail("The catalog failed validation. The upgrade was rolled back.");
+        }
+        checkIdentity();
+        query("COMMIT");
+    } catch (...) {
+        connection.db.rollback();
+        throw;
+    }
+}
+
+void Catalog::checkIdentity() const
+{
+    const auto format = inspectFormat();
+    if (format.id != libraryId || format.version != currentFormat)
+        fail("The library identity or format changed. Reopen it first.");
 }
 
 // The caller holds .publish.lock. Only one publication can be between

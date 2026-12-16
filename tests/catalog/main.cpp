@@ -438,6 +438,73 @@ private slots:
         QVERIFY(!QFileInfo::exists(marker));
     }
 
+    void catalogUpgrade()
+    {
+        // Start from the shipped v1 schema, not a v2 file with a changed version.
+        QTemporaryDir temp;
+        const auto root = temp.path();
+        QFile schema(":/catalog.sql");
+        QVERIFY(schema.open(QFile::ReadOnly));
+        for (const auto &statement : QString::fromUtf8(schema.readAll()).split(';'))
+            if (!statement.trimmed().isEmpty())
+                execute(root, statement);
+
+        const QString id = "083c8f37-67c0-41ae-b278-f1007b4b2f0c";
+        const QString file = "cb289ad1-a9ad-4082-ad80-97f13ea0b026";
+        const QString path = "books/cb/" + file + ".epub";
+        QVERIFY(QDir(root).mkpath("books/cb"));
+        writeBook(temp.filePath(path));
+        QFile book(temp.filePath(path));
+        QVERIFY(book.open(QFile::ReadOnly));
+        const auto bytes = book.readAll();
+        const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+        execute(root, "INSERT INTO library VALUES (1,'" + id + "')");
+        execute(root, "INSERT INTO section VALUES ('s','Stories','stories')");
+        execute(root, "INSERT INTO work VALUES ('w','s','Story','Author',7)");
+        execute(root, "INSERT INTO edition VALUES ('e','w')");
+        execute(root, "INSERT INTO book_file VALUES ('" + file + "','e','" + path
+                      + "','story.epub',X'" + QString::fromLatin1(digest) + "'," + QString::number(bytes.size()) + ")");
+        execute(root, "INSERT INTO progress VALUES ('" + file + "','embedded','epubcfi(/6/4)','2026-10-01T00:00:00Z')");
+        execute(root, "INSERT INTO import_receipt SELECT sha256,sha256,sha256,id FROM book_file");
+
+        for (const auto access : {Catalog::Access::ReadOnly, Catalog::Access::Curation})
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, (Catalog{root, access}));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, (Catalog{root, Catalog::Access::Desktop, "different"}));
+        execute(root, "PRAGMA user_version", 1);
+
+        // An orphan survives all ALTERs and the version bump. Both must roll back.
+        execute(root, "INSERT INTO edition VALUES ('bad','missing')");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, Catalog{root});
+        execute(root, "PRAGMA user_version", 1);
+        execute(root, "SELECT count(*) FROM pragma_table_info('library') WHERE name='generation'", 0);
+        execute(root, "SELECT count(*) FROM sqlite_master WHERE name='file_origin'", 0);
+        execute(root, "DELETE FROM edition WHERE id='bad'");
+
+        for (const auto access : {Catalog::Access::Desktop, Catalog::Access::ReadOnly, Catalog::Access::Curation}) {
+            Catalog catalog(root, access, id);
+            QCOMPARE(catalog.id(), id);
+            const auto books = catalog.books();
+            QCOMPARE(books.size(), 1);
+            QCOMPARE(books.first().fileId, file);
+            QCOMPARE(books.first().revision, 7);
+            QCOMPARE(books.first().locator, "epubcfi(/6/4)");
+            QCOMPARE(catalog.filePath(file), book.fileName());
+            QCOMPARE(catalog.generation(), 0);
+        }
+        book.close();
+        QVERIFY(book.open(QFile::ReadOnly));
+        QCOMPARE(book.readAll(), bytes);
+        execute(root, "PRAGMA user_version", 2);
+        execute(root, "SELECT count(*) FROM import_receipt WHERE file_id='" + file + "'", 1);
+        execute(root, "SELECT count(*) FROM sqlite_master WHERE name IN ('cover_choice','bibliography','reader_mark')", 0);
+
+        Catalog stale(root);
+        execute(root, "PRAGMA user_version=999");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, stale.saveLocation(file, "epubcfi(/8/2)"));
+        execute(root, "SELECT count(*) FROM progress", 1);
+        execute(root, "PRAGMA user_version", 999);
+    }
+
     void replacedRoot()
     {
         QTemporaryDir temp;

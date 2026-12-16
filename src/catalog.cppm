@@ -92,6 +92,9 @@ private:
         ~Connection();
     };
     Catalog(const QString &path, bool initialize, Access access = Access::Desktop, const QString &expectedId = {});
+    struct Format { int version; QString id; };
+    Format inspectFormat() const;
+    void upgradeCatalog();
     void checkIdentity() const;
     void recoverPublication();
     QSqlQuery query(const QString &sql, const QVariantList &args = {}) const;

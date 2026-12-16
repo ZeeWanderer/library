@@ -63,14 +63,14 @@ model {
     }
     core = component 'Catalog and file import' {
       metadata { source 'src/catalog.cpp' api 'src/catalog.cppm' tests 'tests/catalog' }
-      description 'Check library identity before recovery. Reconcile interrupted imports and EPUB cover exchanges under the publication lock. The request receipt determines whether recovery restores the old EPUB or releases it. Commit metadata, embedded position, receipt and optional confirmed release together.'
+      description 'Check the library ID and format on open and before writing. Desktop access alone upgrades v1 under the publication lock and a single SQLite transaction. Check integrity, foreign keys and the resulting version before commit. Reconcile interrupted imports and EPUB cover exchanges under the publication lock. The request receipt determines whether recovery restores the old EPUB or releases it. Commit metadata, embedded position, receipt and optional confirmed release together.'
     }
     epub = component 'EPUB metadata, artwork and positions' {
       metadata { source 'src/epub.cpp' api 'src/epub.cppm' tests 'tests/epub_fixture.h' }
     }
     db = data 'catalog.sqlite' {
       metadata { source 'src/catalog.sql' migration 'src/catalog-v2.sql' }
-      description 'The default Books collection reuses the existing row or receives a stable ID and is stored on the first placement. The v2 catalog adds collection order, preferred files, source observations, shelf notes, release details and curation receipts. Optional tables store edition bibliography and current cover provenance. The initial migration populated it after verifying an independent copy and restore.'
+      description 'The default Books collection reuses the existing row or receives a stable ID and is stored on the first placement. SQLite application_id identifies Library and user_version 2 adds collection order, preferred files, source observations, shelf notes, release details and curation receipts. Edition bibliography, reader marks and cover choices are optional tables created on edit. Existing external covers remain valid.'
     }
     files = data 'Managed books, attachments and cover images'
     install -> launcher 'make install and its desktop alias register only the two desktop files in the user applications directory'
