@@ -1934,6 +1934,18 @@ private slots:
         QVERIFY(view->property("total").toInt() >= 5);
         QTest::keyClick(view,Qt::Key_Left);
         QCOMPARE(target(),0);
+        const auto paper = view->property("coverRect").toRect().center();
+        QTest::wheelEvent(view,paper,{0,120});
+        QTest::wheelEvent(view,paper,{120,0});
+        QTest::wheelEvent(view,paper,{0,-60});
+        QTest::wheelEvent(view,paper,{0,-60});
+        QTest::wheelEvent(view,paper,{0,-120},{0,-15},Qt::NoModifier,Qt::ScrollUpdate);
+        QTest::wheelEvent(view,paper,{0,-120},{},Qt::ControlModifier);
+        QCOMPARE(target(),0);
+        QTest::wheelEvent(view,paper,{0,-120},{0,-15});
+        QTRY_COMPARE(first(),3);
+        QTest::wheelEvent(view,paper,{0,120});
+        QTRY_COMPARE(first(),1);
         QTest::keyClick(view,Qt::Key_Right);
         QTRY_COMPARE(first(),3);
         QTest::keyClick(view,Qt::Key_Left);
@@ -2303,7 +2315,7 @@ private slots:
         QCOMPARE(view->property("columns").toInt(),1);
         QCOMPARE(first(),3);
         focusForInput(view);
-        QTest::keyClick(view,Qt::Key_Left);
+        QTest::wheelEvent(view,view->property("coverRect").toRect().center(),{0,-120});
         QTRY_COMPARE(first(),4);
         QTest::keyClick(view,Qt::Key_Left);
         QTRY_COMPARE(first(),5);

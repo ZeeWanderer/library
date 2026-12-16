@@ -410,6 +410,16 @@ Window {
         property real speed
         property bool moved
         preventStealing: true
+        // One ordinary wheel event turns one spread. Never accumulate
+        // high-resolution deltas or treat a touchpad gesture as a turn.
+        onWheel: event => {
+            const y = event.angleDelta.y
+            event.accepted = reader.canTurn && !pressed && event.modifiers === Qt.NoModifier
+                             && event.phase === Qt.NoScrollPhase && event.angleDelta.x === 0
+                             && y !== 0 && y % 120 === 0
+            if (event.accepted)
+                reader.step((y < 0 ? 1 : -1) * (book.rightToLeft ? -1 : 1))
+        }
         // iPad tap bands at 768×1004 and 1024×748. The top corners
         // narrow to leave the running head and toolbar available.
         readonly property bool portrait: height > width
