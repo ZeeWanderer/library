@@ -36,14 +36,18 @@ configure:
 build: configs := Release Debug
 release: configs := Release
 debug: configs := Debug
+# Build tests in the same Ninja invocation as their module providers. With
+# a separate test build we observed a link before its importer recompiled.
+test: release_target := all
 build release debug: configure
 	@for config in $(configs); do \
-		cmake --build --preset "$(PRESET)" --config "$$config" --parallel "$(JOBS)" --target library || exit $$?; \
+		target=library; \
+		if [[ $$config == Release ]]; then target=$(or $(release_target),library); fi; \
+		cmake --build --preset "$(PRESET)" --config "$$config" --parallel "$(JOBS)" --target "$$target" || exit $$?; \
 	done
 	@bash tools/publish-linux "$(BUILD_DIR)/bin" $(if $(filter Release,$(configs)),library-render library) $(if $(filter Debug,$(configs)),library-renderd libraryd)
 
 test: build
-	cmake --build --preset "$(PRESET)" --config Release --parallel "$(JOBS)"
 	QT_QPA_PLATFORM=wayland ctest --preset "$(PRESET)" -C Release --output-on-failure
 
 run: release
