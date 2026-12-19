@@ -24,6 +24,17 @@ export QString normalizedIsbn(const QString &value);
 export Publication calibreAnnotations(const QByteArray &json);
 export Publication readEpub(const QString &path, bool withCover = false, bool withSpine = false);
 
+// The primary locator is a Calibre CFI when it can be proven against the
+// source chapter. A renderer-specific cursor remains useful across reflow.
+export struct ReadingPosition {
+    QString locator, timestamp, fallback, spinePath;
+    QByteArray sectionHash; // SHA-256 of the uncompressed chapter, independent of the ZIP and cover
+    QString source;
+    QString quoteBefore, quoteAfter; // original XHTML text, before normalizing for the renderer
+};
+export ReadingPosition viewerPosition(const QString &path);
+export void includeEpubPositions(QList<ReadingPosition> &positions, const QString &path, const Publication &book);
+
 // Resolve a simple Calibre text CFI to context on both sides of the cursor.
 // UTF-16 offsets are counted before normalizing spaces. Unsupported range,
 // media and escaped forms stay intact in the catalog rather than being guessed.
@@ -33,12 +44,18 @@ export struct TextAnchor {
     int offset = -1; // normalized text within that item
     double vertical = 0; // percent through an image-only section
     bool singleImage = false; // element coordinates are local to one illustration
+    bool bodyStart = false; // a leading plate before the first text node
     static TextAnchor at(QStringView text, int section, int offset);
     int resolve(QStringView text) const;
 };
 
 export QString readingText(QStringView source);
 export TextAnchor epubAnchor(const QString &path, const Publication &book, QString cfi);
+export ReadingPosition portablePosition(const QString &path, const TextAnchor &point, const QString &cursor,
+                                        const QString &timestamp);
+export TextAnchor savedAnchor(const QString &path, const Publication &book, const ReadingPosition &saved,
+                              bool &compatible);
+export bool embedExportPosition(const QString &copy, const ReadingPosition &position);
 // Replace only an existing Calibre point on a private staged copy.
 export bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QString &timestamp);
 

@@ -241,7 +241,7 @@ private slots:
         auto writer = QtConcurrent::run([=] {
             Catalog reader(root,Catalog::Access::Desktop,library);
             for (int i = 0; i < 12; ++i) {
-                reader.saveLocation(file,"text-v1:"+QString::number(i));
+                reader.saveLocation(file,{"text-v1:"+QString::number(i),"2026-01-01T00:00:00Z"});
                 reader.setReaderMark(file,"anchor","note",QString::number(i),false);
             }
         });

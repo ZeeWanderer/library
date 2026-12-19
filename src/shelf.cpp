@@ -429,6 +429,23 @@ void Shelf::launch(const QString &fileId) { dispatch(fileId,Destination::Default
 void Shelf::openIn(const QString &fileId) { dispatch(fileId,Destination::Chooser); }
 void Shelf::openCalibre(const QString &fileId) { dispatch(fileId,Destination::Calibre); }
 
+void Shelf::exportEpub(const QString &fileId, const QUrl &destination)
+{
+    const auto directory = folder, identity = libraryId;
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher,&QFutureWatcher<QString>::finished,this,[=,this] {
+        const auto error = watcher->result();
+        watcher->deleteLater();
+        if (!error.isEmpty() && identity == libraryId) emit problem(error);
+    });
+    watcher->setFuture(QtConcurrent::run(&jobs,[=] {
+        try {
+            Catalog(directory,Catalog::Access::ReadOnly,identity).exportEpub(fileId,destination.toLocalFile());
+            return QString{};
+        } catch (const std::exception &e) { return QString::fromUtf8(e.what()); }
+    }));
+}
+
 void Shelf::markOpened(const QString &fileId)
 {
     for (const auto &book : std::as_const(books)) {

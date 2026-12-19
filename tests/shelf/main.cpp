@@ -712,7 +712,7 @@ private slots:
         };
         QVERIFY(read("turnAndReflow",id));
         QVERIFY(read("resume",id));
-        QVERIFY(Catalog(root).readingPosition(id).locator.startsWith("text-v2:4:"));
+        QVERIFY(Catalog(root).readingPosition(id).locator.startsWith("epubcfi(/8/2/"));
         QCOMPARE(Catalog(root).readerMarks(id).size(),1);
         // Calibre has advanced in a different viewer. Use only the matching
         // sidecar and leave both the stored Library cursor and EPUB alone.
@@ -732,7 +732,7 @@ private slots:
         const auto rtlId = db.importFile({other,"Books"});
         QVERIFY(rtlId != id);
         QVERIFY(read("rightToLeft",rtlId));
-        QTRY_VERIFY(db.readingPosition(rtlId).locator.startsWith("text-v2:4:"));
+        QTRY_VERIFY(db.readingPosition(rtlId).locator.startsWith("epubcfi(/8/2/"));
         QCOMPARE(db.books().first().locator, "epubcfi(/6/2/4/4/1:21)");
         QFile originalBook(other), managed(db.filePath(rtlId));
         QVERIFY(originalBook.open(QIODevice::ReadOnly) && managed.open(QIODevice::ReadOnly));
@@ -771,6 +771,9 @@ private slots:
         QVERIFY(read("automaticSize",novel,false));
         QVERIFY(read("themeResume",novel,false));
         QCOMPARE(db.books().size(),2);
+        const auto broken = temp.filePath("Unresolved.epub");
+        writeChapters(broken,{"<p>Chapter One</p>","<p>Chapter Two</p>"},0,{},"epubcfi(/20/2/4/2/1:0)");
+        QVERIFY(read("recoverPosition",broken,false));
     }
 
     void browse()
@@ -1330,6 +1333,12 @@ private:
         const auto *pager = window->findChild<QQuickItem *>("bookshelf");
         QVERIFY(pager && !pager->property("hintsEnabled").toBool());
         QVERIFY(window->grabWindow().save("context.png"));
+        auto subject = shelf.entries().first().toMap();
+        subject["epub"] = true;
+        actions->setProperty("subject",subject);
+        QTRY_VERIFY(context->property("height").toReal() >= 6*45);
+        QTest::qWait(50);
+        QVERIFY(window->grabWindow().save("epub-context.png"));
         QTest::keyClick(window,Qt::Key_Escape);
         QTRY_VERIFY(!context->property("visible").toBool());
         QVERIFY(pager->property("hintsEnabled").toBool());
@@ -1928,11 +1937,22 @@ private slots:
         QVERIFY(view->flags().testFlag(Qt::FramelessWindowHint));
         QVERIFY(!view->transientParent());
         QVERIFY(!QIcon(":/resources/icons/library-reader.svg").pixmap(64).isNull());
-        QTRY_VERIFY(view->property("ready").toBool() || !view->property("failure").toString().isEmpty());
+        QTRY_VERIFY(view->property("ready").toBool() || control("acceptRecovery") || !view->property("failure").toString().isEmpty());
         const auto error = view->property("failure").toString();
         QVERIFY2(error.isEmpty(),qPrintable(error));
         QCOMPARE(view->property("managed").toBool(),book.contains("fileId"));
         focusForInput(view);
+    }
+
+    void recoverPosition()
+    {
+        QTRY_VERIFY(control("acceptRecovery"));
+        QVERIFY(!view->property("canTurn").toBool());
+        QTest::qWait(60);
+        QVERIFY(view->grabWindow().save("position-recovery.png"));
+        click("acceptRecovery");
+        QTRY_VERIFY(view->property("ready").toBool());
+        QVERIFY(!control("acceptRecovery"));
     }
 
     void turnAndReflow()

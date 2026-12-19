@@ -501,7 +501,8 @@ QJsonObject Curation::inspect(Catalog &db, const QString &id, const Object &args
             file["available"] = !db.filePath(fileId).isEmpty();
         if (args["include_progress"].toBool()) {
             Array marks;
-            auto m = db.query("SELECT source,locator,observed_at FROM progress WHERE file_id=? ORDER BY observed_at DESC",{fileId});
+            auto m = db.query("SELECT source,locator,observed_at,fallback,spine_path,lower(hex(section_sha256)) AS section_sha256 "
+                              "FROM progress WHERE file_id=? ORDER BY julianday(observed_at) DESC,source",{fileId});
             while (m.next())
                 marks.append(row(m));
             file["progress"] = marks;

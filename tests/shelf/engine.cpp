@@ -151,6 +151,45 @@ private slots:
         QCOMPARE(reader.position(),expected);
     }
 
+    void illustrationBeforeText()
+    {
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("catalog"), path = tmp.filePath("plate.epub");
+        QImage image(120,180,QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QBuffer bytes;
+        QVERIFY(bytes.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&bytes,"PNG"));
+        writeChapters(path,{"<p>Beginning</p>","<div><img style='width:380pt;height:625pt' src='plate.png'/></div>"
+            "<p style='margin-top:80pt'>After the illustration</p>"},0,bytes.data());
+        const auto id = Catalog::create(root);
+        Catalog catalog(root);
+        const auto file = catalog.importFile({path,"Books"});
+        const auto open = [&](ReaderDocument &reader) {
+            reader.repaginate({500,694},{500,694},19);
+            reader.open(catalog.filePath(file),file,root,id);
+            QTRY_VERIFY_WITH_TIMEOUT(reader.available(),10000);
+            QCOMPARE(reader.count(),3);
+            QVERIFY(reader.resumeWarning().isEmpty());
+        };
+        {
+            ReaderDocument reader;
+            open(reader);
+            reader.jump(2);
+            QTRY_COMPARE(reader.position(),2);
+            QCOMPARE(reader.location(),"text-v2:2:0:9:1:2:Aftertheillustration");
+            QTRY_VERIFY(!catalog.readingPosition(file).locator.isEmpty());
+        }
+        ReaderDocument reopened;
+        open(reopened);
+        QCOMPARE(reopened.position(),2);
+        const auto output = tmp.filePath("export.epub");
+        catalog.exportEpub(file,output);
+        QCOMPARE(readEpub(output).locator,"epubcfi(/4/2/4@0:0)");
+        const auto original = catalog.readingPosition(file);
+        QVERIFY(!embedExportPosition(path,{original.fallback,original.timestamp}));
+    }
+
     void resumeFromCalibre()
     {
         QTemporaryDir tmp;
@@ -185,12 +224,79 @@ private slots:
             reader.jump(1);
             QTRY_VERIFY(reader.ready(1,1));
             reader.settle(1);
-            QTRY_VERIFY(catalog.readingPosition(file).locator.startsWith("text-v2:1:"));
+            QTRY_VERIFY(catalog.readingPosition(file).locator.startsWith("epubcfi(/2/2/"));
+            QVERIFY(catalog.readingPosition(file).fallback.startsWith("text-v2:1:"));
         }
         ReaderDocument reopened;
         open(reopened,{405,570},22);
         QCOMPARE(reopened.position(),1);
         QCOMPARE(readEpub(copy).locator,QString::fromLatin1(cfi));
+    }
+
+    void migrateAndExport()
+    {
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("catalog"), path = tmp.filePath("story.epub");
+        writeChapters(path,{"<p>First page</p>","<p>Follow the lantern across the harbour.</p>"});
+        const auto id = Catalog::create(root);
+        Catalog catalog(root);
+        const auto file = catalog.importFile({path,"Books"});
+        const auto timestamp = QStringLiteral("2026-01-01T00:00:00Z");
+        const auto old = QStringLiteral("text-v2:2:6:15:0:2:thelanternacrosstheharbour");
+        catalog.saveLocation(file,{old,timestamp});
+        const auto before = catalog.readingPosition(file);
+        ReaderDocument reader;
+        reader.repaginate({500,694},{500,694},19);
+        reader.open(catalog.filePath(file),file,root,id);
+        QTRY_VERIFY_WITH_TIMEOUT(reader.available(),10000);
+        QCOMPARE(reader.position(),2);
+        QVERIFY(reader.resumeWarning().isEmpty());
+        QTRY_COMPARE(catalog.readingPosition(file).locator,"epubcfi(/4/2/4/2/1:7)");
+        const auto migrated = catalog.readingPosition(file);
+        QCOMPARE(migrated.timestamp,timestamp);
+        QCOMPARE(migrated.spinePath,"c2.xhtml");
+        QCOMPARE(migrated.sectionHash.size(),32);
+        QCOMPARE(migrated.fallback,old);
+        const auto output = tmp.filePath("export.epub");
+        catalog.exportEpub(file,output);
+        QCOMPARE(readEpub(output).locator,migrated.locator);
+        QCOMPARE(readEpub(output).timestamp,timestamp);
+        QVERIFY(readEpub(catalog.filePath(file)).locator.isEmpty());
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.exportEpub(file,output));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,catalog.exportEpub(file,root+"/test.epub"));
+        // A stale conversion and an older state writer must lose to an intentional turn.
+        reader.jump(1);
+        QTRY_COMPARE(reader.position(),1);
+        QTRY_VERIFY(catalog.readingPosition(file).locator.startsWith("epubcfi(/2/"));
+        catalog.upgradeLocation(file,before,migrated);
+        catalog.saveLocation(file,before);
+        QVERIFY(catalog.readingPosition(file).locator.startsWith("epubcfi(/2/"));
+    }
+
+    void unresolvedResume()
+    {
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("catalog"), path = tmp.filePath("story.epub");
+        writeChapters(path,{"<p>First page</p>","<p>Previous position</p>"},0,{},"epubcfi(/4/2/4/2/1:0)");
+        const auto id = Catalog::create(root);
+        Catalog catalog(root);
+        const auto file = catalog.importFile({path,"Books"});
+        const auto bad = QStringLiteral("epubcfi(/8/2/4/2/1:20)");
+        catalog.saveLocation(file,{bad,"2025-01-01T00:00:00Z"});
+        ReaderDocument reader;
+        reader.repaginate({500,694},{500,694},19);
+        reader.open(catalog.filePath(file),file,root,id);
+        QTRY_VERIFY_WITH_TIMEOUT(reader.available(),10000);
+        QCOMPARE(reader.position(),2);
+        QVERIFY(!reader.resumeWarning().isEmpty());
+        reader.jump(1);
+        reader.settle(1);
+        QCOMPARE(reader.position(),2);
+        QCOMPARE(catalog.readingPosition(file).locator,bad);
+        reader.continueReading();
+        reader.jump(1);
+        QTRY_COMPARE(reader.position(),1);
+        QTRY_VERIFY(catalog.readingPosition(file).locator.startsWith("epubcfi(/2/"));
     }
 
     void colorProfile()

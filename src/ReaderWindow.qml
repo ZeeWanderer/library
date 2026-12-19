@@ -58,7 +58,7 @@ Window {
     readonly property real maxLift: current.height / (columns === 2 ? 3 : 2)
     readonly property real paperScale: Math.max(0.75,Math.min(1.6,bookWidth/(512*columns),bookHeight/748))
     readonly property rect coverRect: Qt.rect(Math.floor((width-bookWidth)/2),Math.floor((height-bookHeight)/2),bookWidth,bookHeight)
-    readonly property bool canTurn: active && !controls.directory && !controls.panel
+    readonly property bool canTurn: active && !book.resumeWarning && !controls.directory && !controls.panel
     readonly property bool canResizeText: active && !controls.directory && (!controls.panel || controls.panel === "appearance") && !book.fixedLayout
     readonly property bool turning: dragging || settle.running
     Core.Settings {
@@ -140,7 +140,7 @@ Window {
     readonly property int first: book.position - (book.position - 1) % columns
     readonly property int total: book.count
     readonly property string failure: book.error
-    readonly property bool ready: book.available
+    readonly property bool ready: book.available && !book.resumeWarning
     property int side: 1
     property int destination: 0
     property int queued: 0
@@ -504,6 +504,42 @@ Window {
         acceptedButtons: Qt.RightButton
         enabled: !reader.turning
         onPressed: mouse => controls.context(mouse.x-cover.x, mouse.y-cover.y)
+    }
+    Item {
+        id: recovery
+        objectName: "positionRecovery"
+        parent: cover
+        anchors.fill: parent
+        visible: !!book.resumeWarning
+        z: 10
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: wheel => wheel.accepted = true }
+        PopoverSurface {
+            anchors.centerIn: parent
+            width: Math.min(366,parent.width-28)
+            height: notice.implicitHeight + 92
+            night: controls.night
+            Text {
+                id: notice
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: controls.ink
+                font.pixelSize: 15
+                text: book.resumeWarning + " Your saved position is unchanged. Continuing lets future turns update it."
+            }
+            Row {
+                anchors { bottom: parent.bottom; bottomMargin: 12; horizontalCenter: parent.horizontalCenter }
+                spacing: 8
+                PopoverButton { width: 100; night: controls.night; text: "Close"; onClicked: reader.close() }
+                PopoverButton {
+                    objectName: "acceptRecovery"
+                    width: 150
+                    night: controls.night
+                    text: "Continue here"
+                    onClicked: book.continueReading()
+                }
+            }
+        }
     }
     WindowEdges {
         window: reader

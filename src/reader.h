@@ -29,6 +29,7 @@ class ReaderDocument : public QObject {
     Q_PROPERTY(bool rightToLeft READ rightToLeft NOTIFY pagesChanged)
     Q_PROPERTY(bool singlePages READ singlePages NOTIFY pagesChanged)
     Q_PROPERTY(bool fixedLayout READ fixedLayout NOTIFY pagesChanged)
+    Q_PROPERTY(QString resumeWarning READ resumeWarning NOTIFY pagesChanged)
     Q_PROPERTY(QString error READ error NOTIFY pagesChanged)
     Q_PROPERTY(QString title READ title NOTIFY opened)
     Q_PROPERTY(QString author READ author NOTIFY opened)
@@ -46,6 +47,8 @@ public:
     bool rightToLeft() const { return rtl; }
     bool singlePages() const { return single; }
     bool fixedLayout() const { return fixed; }
+    QString resumeWarning() const { return warning; }
+    Q_INVOKABLE void continueReading() { warning.clear(); emit pagesChanged(); }
     QString error() const { return failure; }
     QString title() const { return bookTitle; }
     QString author() const { return bookAuthor; }
@@ -90,7 +93,7 @@ private:
     QVariantList annotations;
     QString cursor, pendingLocation;
     int pending = 0;
-    QString path, fileId, root, libraryId, failure;
+    QString path, fileId, root, libraryId, failure, warning;
     QString localState, bookTitle, bookAuthor;
     std::stop_source searchStop;
     bool announced = false;

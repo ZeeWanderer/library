@@ -1,6 +1,10 @@
 module;
 
 #include <QByteArray>
+#include <QCryptographicHash>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <algorithm>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -142,12 +146,12 @@ QString memberPath(const QString &package, const QString &href)
 constexpr auto bookmarks = "META-INF/calibre_bookmarks.txt";
 const QByteArray marker("encoding=json+base64:");
 
-QJsonArray annotations(const QByteArray &data)
+QJsonDocument annotations(const QByteArray &data)
 {
     if (!data.startsWith(marker)) return {};
     auto encoded = data.mid(marker.size());
     encoded.replace("\n","").replace("\r","");
-    return QJsonDocument::fromJson(QByteArray::fromBase64(encoded,QByteArray::AbortOnBase64DecodingErrors)).array();
+    return QJsonDocument::fromJson(QByteArray::fromBase64(encoded,QByteArray::AbortOnBase64DecodingErrors));
 }
 
 int readProgress(const QJsonArray &rows, Publication &book)
@@ -283,9 +287,43 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
             book.cover = member(archive.get(),image,32 * 1024 * 1024);
     } else {
         const auto data = member(archive.get(),bookmarks);
-        if (readProgress(annotations(data),book) < 0 && withSpine) readLegacy(data,book);
+        if (readProgress(annotations(data).array(),book) < 0 && withSpine) readLegacy(data,book);
     }
     return book;
+}
+
+ReadingPosition viewerPosition(const QString &path)
+{
+    const auto key = QCryptographicHash::hash(path.toUtf8(),QCryptographicHash::Sha256).toHex();
+    const QStringList roots{QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
+        QDir::homePath()+"/.var/app/com.calibre_ebook.calibre/config"};
+    ReadingPosition newest;
+    for (const auto &root : roots) {
+        QFile f(root+"/calibre/viewer/annots/"+key+".json");
+        const QFileInfo info(f);
+        if (!info.isFile() || info.isSymLink() || info.size() > 8*1024*1024 || !f.open(QIODevice::ReadOnly)) continue;
+        const auto record = calibreAnnotations(f.read(8*1024*1024));
+        if (!record.locator.isEmpty() && (newest.locator.isEmpty() ||
+            QDateTime::fromString(record.timestamp,Qt::ISODateWithMs) > QDateTime::fromString(newest.timestamp,Qt::ISODateWithMs)))
+            newest = {record.locator,record.timestamp,{},{},{},"viewer"};
+    }
+    return newest;
+}
+
+void includeEpubPositions(QList<ReadingPosition> &positions, const QString &path, const Publication &book)
+{
+    if (!book.locator.isEmpty()) positions.append({book.locator,book.timestamp,{},{},{},"embedded"});
+    const auto viewer = viewerPosition(path);
+    if (!viewer.locator.isEmpty()) positions.append(viewer);
+    std::stable_sort(positions.begin(),positions.end(),[](const auto &a, const auto &b) {
+        return QDateTime::fromString(a.timestamp,Qt::ISODateWithMs) > QDateTime::fromString(b.timestamp,Qt::ISODateWithMs);
+    });
+    QSet<QString> seen;
+    positions.removeIf([&](const ReadingPosition &p) {
+        if (seen.contains(p.locator)) return true;
+        seen.insert(p.locator);
+        return false;
+    });
 }
 
 QString readingText(QStringView source)
@@ -361,23 +399,34 @@ bool visitBody(const QByteArray &data, Visit visit, ElementVisitor start = nullp
     return body && !xml.hasError();
 }
 
-QString calibrePoint(const QByteArray &data, const TextAnchor &point)
+QString calibrePoint(const QByteArray &data, const TextAnchor &point, ReadingPosition *saved = nullptr)
 {
-    QString text;
-    if (!visitBody(data,[&](const QString &, int, QStringView run) { text += readingText(run); })) return {};
+    QString text, original;
+    if (!visitBody(data,[&](const QString &, int, QStringView run) {
+        text += readingText(run);
+        if (saved) original += run;
+    })) return {};
     int remaining = point.resolve(text);
     if (remaining < 0) return {};
     const auto prefix = QString("epubcfi(/%1/2").arg(2*point.section);
+    if (point.bodyStart) return prefix + "/4@0:0)";
     if (text.isEmpty()) return prefix + "/4@0:" + QString::number(point.vertical,'g',9) + ")";
     QString result;
+    qsizetype start = 0;
     visitBody(data,[&](const QString &node, int base, QStringView run) {
         if (!result.isEmpty()) return;
         for (int i = 0; i < run.size(); ++i) {
             if (run[i].isLetterOrNumber() && remaining-- == 0) {
                 result = prefix + node + ":" + QString::number(base+i) + ")";
+                if (saved) {
+                    const auto content = QStringView(original);
+                    saved->quoteBefore = content.left(start+i).right(96).toString();
+                    saved->quoteAfter = content.sliced(start+i).left(96).toString();
+                }
                 return;
             }
         }
+        start += run.size();
     });
     return result;
 }
@@ -506,23 +555,60 @@ TextAnchor epubAnchor(const QString &path, const Publication &book, QString cfi)
     return viewer.section ? viewer : original;
 }
 
-bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QString &timestamp)
+namespace {
+QByteArray chapterHash(const QByteArray &data)
 {
-    auto book = readEpub(copy,false,true);
-    if (point.section < 1 || point.section > book.spine.size()) return false;
+    return QCryptographicHash::hash(data,QCryptographicHash::Sha256);
+}
+
+// Calibre addresses viewer order. A spine edit may move this chapter even
+// when its bytes and all of its local DOM steps are unchanged.
+QString currentLocator(const QString &path, const Publication &book, const ReadingPosition &saved, bool &compatible)
+{
+    compatible = saved.spinePath.isEmpty();
+    if (saved.spinePath.isEmpty()) return saved.locator;
+    const int item = int(book.spine.indexOf(saved.spinePath));
+    if (item < 0 || book.spine.lastIndexOf(saved.spinePath) != item) return {};
+    Archive archive(zip_open(QFile::encodeName(path),ZIP_RDONLY,nullptr),zip_discard);
+    if (!archive) return {};
+    const auto data = member(archive.get(),saved.spinePath);
+    const int number = int(book.calibreOrder.indexOf(item))+1;
+    if (!number || data.isEmpty()) return {};
+    compatible = chapterHash(data) == saved.sectionHash;
+    if (!compatible) {
+        // A changed section invalidates both the DOM path and the cached
+        // offset. Require a unique passage before making a new CFI.
+        const auto left = readingText(saved.quoteBefore);
+        const auto right = readingText(saved.quoteAfter);
+        const auto needle = left + right;
+        if (needle.size() < 32) return {};
+        QString text;
+        if (!visitBody(data,[&](const QString &, int, QStringView run) { text += readingText(run); })) return {};
+        const auto match = text.indexOf(needle);
+        if (match < 0 || text.indexOf(needle,match+1) >= 0) return {};
+        return calibrePoint(data,TextAnchor::at(text,number,int(match+left.size())));
+    }
+    const auto suffix = saved.locator.indexOf('/',9);
+    if (suffix < 0 || !saved.locator.startsWith("epubcfi(/")) return {};
+    return QString("epubcfi(/%1").arg(2*number) + saved.locator.sliced(suffix);
+}
+
+bool writePoint(const QString &copy, Publication book, const QString &cfi, const QString &timestamp, bool allowCreate)
+{
+    if (cfi.isEmpty() || !QDateTime::fromString(timestamp,Qt::ISODateWithMs).isValid()) return false;
     Archive archive(zip_open(QFile::encodeName(copy),ZIP_CHECKCONS,nullptr),zip_discard);
     if (!archive || zip_name_locate(archive.get(),"META-INF/signatures.xml",0) >= 0) return false;
     const auto index = zip_name_locate(archive.get(),bookmarks,0);
-    auto rows = annotations(member(archive.get(),bookmarks));
-    if (book.legacyProgress)
+    const auto original = member(archive.get(),bookmarks);
+    const auto decoded = annotations(original);
+    auto rows = decoded.array();
+    int selected = readProgress(rows,book);
+    if (selected < 0) {
+        // Never discard a mixed legacy file or an unreadable annotation array.
+        if (!book.legacyProgress && (!allowCreate || (index >= 0 && !decoded.isArray()))) return false;
+        selected = int(rows.size());
         rows.append(QJsonObject{{"type","last-read"},{"pos_type","epubcfi"}});
-    const int selected = book.legacyProgress ? 0 : readProgress(rows,book);
-    if (index < 0 || selected < 0) return false;
-    auto viewerPoint = point;
-    viewerPoint.section = int(book.calibreOrder.indexOf(point.section-1)) + 1;
-    if (!viewerPoint.section) return false;
-    const auto cfi = calibrePoint(member(archive.get(),book.spine[point.section-1]),viewerPoint);
-    if (cfi.isEmpty()) return false;
+    }
     auto row = rows.at(selected).toObject();
     row["pos"] = cfi;
     row["timestamp"] = timestamp;
@@ -530,9 +616,71 @@ bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QStr
     const auto encoded = QJsonDocument(rows).toJson(QJsonDocument::Compact).toBase64();
     QByteArray data = marker;
     for (int i = 0; i < encoded.size(); i += 80) data += '\n' + encoded.mid(i,80);
-    if (data.size() > 8*1024*1024 || !replaceMember(archive.get(),index,data) || zip_close(archive.get())) return false;
+    if (data.size() > 8*1024*1024) return false;
+    if (index < 0) {
+        auto *buffer = zip_source_buffer(archive.get(),data.constData(),data.size(),0);
+        if (!buffer) return false;
+        if (zip_file_add(archive.get(),bookmarks,buffer,0) < 0) {
+            zip_source_free(buffer);
+            return false;
+        }
+    } else if (!replaceMember(archive.get(),index,data)) return false;
+    if (zip_close(archive.get())) return false;
     archive.release();
-    return true;
+    const auto check = readEpub(copy);
+    return check.locator == cfi && check.timestamp == timestamp;
+}
+}
+
+ReadingPosition portablePosition(const QString &path, const TextAnchor &point, const QString &cursor,
+                                 const QString &timestamp)
+{
+    const ReadingPosition local{cursor,timestamp};
+    if (point.section < 1 || point.offset < 0) return local;
+    const auto book = readEpub(path,false,true);
+    const auto href = book.spine.value(point.section-1);
+    if (href.isEmpty() || book.spine.count(href) != 1) return local;
+    Archive archive(zip_open(QFile::encodeName(path),ZIP_RDONLY,nullptr),zip_discard);
+    if (!archive) return local;
+    const auto data = member(archive.get(),href);
+    auto viewerPoint = point;
+    viewerPoint.section = int(book.calibreOrder.indexOf(point.section-1)) + 1;
+    if (!viewerPoint.section) return local;
+    ReadingPosition saved{{},timestamp,cursor,href,chapterHash(data),"library"};
+    saved.locator = calibrePoint(data,viewerPoint,&saved);
+    return saved.locator.isEmpty() ? local : saved;
+}
+
+TextAnchor savedAnchor(const QString &path, const Publication &book, const ReadingPosition &saved,
+                       bool &compatible)
+{
+    const auto cfi = currentLocator(path,book,saved,compatible);
+    return cfi.isEmpty() ? TextAnchor{} : epubAnchor(path,book,cfi);
+}
+
+bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QString &timestamp)
+{
+    const auto saved = portablePosition(copy,point,{},timestamp);
+    return writePoint(copy,readEpub(copy,false,true),saved.locator,timestamp,false);
+}
+
+bool embedExportPosition(const QString &copy, const ReadingPosition &position)
+{
+    const auto book = readEpub(copy,false,true);
+    bool compatible;
+    auto cfi = currentLocator(copy,book,position,compatible);
+    if (cfi.startsWith("text-v2:")) {
+        // A v2 save may never have been reopened in the new reader.
+        const auto parts = cfi.split(':');
+        // A positive blank-page displacement needs the rendered chapter to
+        // distinguish its illustrated leaves from the following text.
+        if (parts.size() != 7 || parts.last().isEmpty() || parts[4] != "0") return false;
+        TextAnchor point{{},parts.last(),parts[1].toInt(),parts[2].toInt()};
+        cfi = portablePosition(copy,point,{},position.timestamp).locator;
+    }
+    if (!cfi.startsWith("epubcfi(") || !epubAnchor(copy,book,cfi).section) return false;
+    if (book.locator == cfi && book.timestamp == position.timestamp) return true;
+    return writePoint(copy,book,cfi,position.timestamp,true);
 }
 
 QJsonObject epubInventory(const QString &path)

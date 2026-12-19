@@ -41,7 +41,7 @@ namespace {
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 const QStringList formats{"epub","pdf","cbz","fb2","mobi","azw3","djvu","cbr"};
-constexpr int currentFormat = 2;
+constexpr int currentFormat = 3;
 const auto pendingName = QStringLiteral(".publish-pending.json");
 
 // A path alone cannot identify a file across a mount or directory swap.
@@ -229,7 +229,7 @@ Catalog::Format Catalog::inspectFormat() const
     return {version, id};
 }
 
-// Only the additive v1 -> v2 catalog change is automatic. A change to
+// Only additive catalog changes are automatic. A change to
 // managed files needs a separate, recoverable publication protocol.
 void Catalog::upgradeCatalog()
 {
@@ -242,13 +242,16 @@ void Catalog::upgradeCatalog()
         const auto source = inspectFormat();
         if (source.id != libraryId)
             fail("The library changed before the upgrade. Reopen it first.");
-        if (source.version == 1) {
-            QFile upgrade(":/catalog-v2.sql");
+        for (int version = source.version+1; version <= currentFormat; ++version) {
+            QFile upgrade(QString(":/catalog-v%1.sql").arg(version));
             if (!upgrade.open(QIODevice::ReadOnly))
                 fail(upgrade.errorString());
             for (const auto &statement : QString::fromUtf8(upgrade.readAll()).split(';'))
                 if (!statement.trimmed().isEmpty())
                     query(statement);
+            if (inspectFormat().version != version) fail("Incomplete catalog upgrade.");
+        }
+        if (source.version < currentFormat) {
             auto integrity = query("PRAGMA integrity_check");
             if (!integrity.next() || integrity.value(0).toString() != "ok"
                 || query("PRAGMA foreign_key_check").next())
@@ -352,10 +355,20 @@ QString Catalog::filePath(const QString &fileId) const
 
 Catalog::Position Catalog::readingPosition(const QString &fileId) const
 {
-    auto q = query("SELECT locator,observed_at FROM progress WHERE file_id=? AND source IN "
-                   "('library','embedded','viewer','legacy-cfi') "
-                   "ORDER BY julianday(observed_at) DESC,source LIMIT 1",{fileId});
-    return q.next() ? Position{q.value(0).toString(),q.value(1).toString()} : Position{};
+    return readingPositions(fileId).value(0);
+}
+
+QList<Catalog::Position> Catalog::readingPositions(const QString &fileId) const
+{
+    auto q = query("SELECT locator,observed_at,fallback,spine_path,section_sha256,source,quote_before,quote_after FROM progress "
+                   "WHERE file_id=? AND source IN ('library','embedded','viewer','legacy-cfi') "
+                   "ORDER BY julianday(observed_at) DESC,source",{fileId});
+    QList<Position> positions;
+    while (q.next())
+        positions.append(Position{q.value(0).toString(),q.value(1).toString(),q.value(2).toString(),
+                                  q.value(3).toString(),q.value(4).toByteArray(),q.value(5).toString(),
+                                  q.value(6).toString(),q.value(7).toString()});
+    return positions;
 }
 
 // Reader state is not a shelf edit. Acquire SQLite's writer slot before
@@ -382,18 +395,70 @@ void Catalog::writeReaderState(const QString &fileId, const std::function<void()
     }
 }
 
-void Catalog::saveLocation(const QString &fileId, const QString &location)
+void Catalog::saveLocation(const QString &fileId, const Position &position)
 {
-    if (mode != Access::Desktop || location.isEmpty())
+    if (mode != Access::Desktop || position.locator.isEmpty() || position.timestamp.isEmpty())
         fail("Cannot save this reading position.");
     writeReaderState(fileId,[&] {
         // A reread can move backwards. Preserve every other source independently.
-        query("INSERT INTO progress(file_id,source,locator,observed_at) VALUES (?,'library',?,?) "
-              "ON CONFLICT(file_id,source) DO UPDATE SET "
-              "locator=excluded.locator,observed_at=excluded.observed_at",
-              {fileId, location,
-               QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)});
+        query("INSERT INTO progress(file_id,source,locator,observed_at,fallback,spine_path,section_sha256,quote_before,quote_after) "
+              "VALUES (?,'library',?,?,?,?,?,?,?) ON CONFLICT(file_id,source) DO UPDATE SET "
+              "locator=excluded.locator,observed_at=excluded.observed_at,fallback=excluded.fallback,"
+              "spine_path=excluded.spine_path,section_sha256=excluded.section_sha256,"
+              "quote_before=excluded.quote_before,quote_after=excluded.quote_after "
+              "WHERE julianday(excluded.observed_at)>=julianday(progress.observed_at) OR julianday(progress.observed_at) IS NULL",
+              {fileId,position.locator,position.timestamp,position.fallback,position.spinePath,position.sectionHash,
+               position.quoteBefore,position.quoteAfter});
     });
+}
+
+// A read-time conversion is never a new reading event. A simultaneous
+// turn wins even if the conversion was queued before it.
+void Catalog::upgradeLocation(const QString &fileId, const Position &original, const Position &converted)
+{
+    if (mode != Access::Desktop || original.source != "library" || !original.locator.startsWith("text-v")
+        || !converted.locator.startsWith("epubcfi(") || converted.sectionHash.size() != 32) return;
+    writeReaderState(fileId,[&] {
+        query("UPDATE progress SET locator=?,fallback=?,spine_path=?,section_sha256=?,quote_before=?,quote_after=? "
+              "WHERE file_id=? AND source='library' AND locator=? AND observed_at=?",
+              {converted.locator,original.locator,converted.spinePath,converted.sectionHash,
+               converted.quoteBefore,converted.quoteAfter,fileId,original.locator,original.timestamp});
+    });
+}
+
+void Catalog::exportEpub(const QString &fileId, const QString &destination) const
+{
+    checkIdentity();
+    const auto path = filePath(fileId);
+    const QFileInfo target(destination);
+    const auto folder = target.dir().canonicalPath();
+    if (!path.endsWith(".epub") || target.suffix().compare("epub",Qt::CaseInsensitive) != 0 ||
+        !target.isAbsolute() || folder.isEmpty() || folder == root.path() || folder.startsWith(root.path()+"/"))
+        fail("Choose a new EPUB file outside this library.");
+    const auto output = QDir(folder).filePath(target.fileName());
+    if (target.exists() || target.isSymLink()) fail("Choose a new filename. The destination already exists.");
+    QTemporaryDir staging(folder+"/.library-export-XXXXXX");
+    QFile original(path);
+    if (!staging.isValid() || !original.open(QIODevice::ReadOnly) ||
+        ::flock(original.handle(),LOCK_SH|LOCK_NB))
+        fail("Cannot read the book or create a temporary export.");
+    const auto identity = fileIdentity(path);
+    const QFileInfo before(path);
+    const auto changed = before.metadataChangeTime();
+    const auto copy = staging.filePath("book.epub");
+    if (!QFile::copy(path,copy)) fail("Could not copy the EPUB.");
+    auto positions = readingPositions(fileId);
+    includeEpubPositions(positions,path,readEpub(copy,false,true));
+    if (!positions.isEmpty() && !embedExportPosition(copy,positions.first()))
+        fail("Could not safely include the latest reading position. Open the book in Reader and check its location first.");
+    checkIdentity();
+    if (fileIdentity(path) != identity || QFileInfo(path).metadataChangeTime() != changed)
+        fail("The source changed during export. Please try again.");
+    QFile result(copy);
+    if (!result.open(QIODevice::ReadOnly) || ::fsync(result.handle()) ||
+        ::renameat2(AT_FDCWD,QFile::encodeName(copy),AT_FDCWD,QFile::encodeName(output),RENAME_NOREPLACE))
+        fail("Could not publish the export. Choose an unused filename in a writable directory.");
+    syncDirectory(folder);
 }
 
 QVariantList Catalog::readerMarks(const QString &fileId) const
@@ -464,8 +529,11 @@ QString Catalog::importFile(const Import &request, QString *isbn)
     const auto intent = sha(QJsonDocument(QJsonArray{section, request.editionId, request.releaseId,
                                                       request.releaseRevision}).toJson(QJsonDocument::Compact));
     Publication book;
-    if (format == "epub")
-        book = readEpub(stage.fileName());
+    ReadingPosition viewer;
+    if (format == "epub") {
+        book = readEpub(stage.fileName(),false,true);
+        viewer = viewerPosition(absolute);
+    }
     if (isbn)
         *isbn = book.isbn;
     if (book.title.isEmpty())
@@ -521,7 +589,11 @@ QString Catalog::importFile(const Import &request, QString *isbn)
         if (!request.releaseId.isEmpty())
             recordAcquisition(request.releaseId, request.releaseRevision, file);
         if (!book.locator.isEmpty())
-            query("INSERT INTO progress VALUES (?, 'embedded', ?, ?)", {file, book.locator, book.timestamp});
+            query("INSERT INTO progress(file_id,source,locator,observed_at) VALUES (?, 'embedded', ?, ?)",
+                  {file, book.locator, book.timestamp});
+        if (!viewer.locator.isEmpty())
+            query("INSERT INTO progress(file_id,source,locator,observed_at) VALUES (?, 'viewer', ?, ?)",
+                  {file, viewer.locator, viewer.timestamp});
         query("INSERT INTO import_receipt VALUES (?,?,?,?)", {key, bytes, intent, file});
         query("UPDATE library SET generation=generation+1");
         // Atomically identify our copy before it becomes visible. After

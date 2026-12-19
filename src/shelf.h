@@ -38,6 +38,7 @@ public:
     Q_INVOKABLE void add(const QList<QUrl> &files, const QString &section, bool checkIsbn = false);
     Q_INVOKABLE void launch(const QString &fileId);
     Q_INVOKABLE void openIn(const QString &fileId);
+    Q_INVOKABLE void exportEpub(const QString &fileId, const QUrl &destination);
     Q_INVOKABLE void openCalibre(const QString &fileId);
     Q_INVOKABLE void markOpened(const QString &fileId);
     Q_INVOKABLE void filter(const QString &section, const QString &query);

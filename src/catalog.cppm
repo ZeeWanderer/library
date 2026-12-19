@@ -60,9 +60,12 @@ public:
     void shiftCollection(const QString &name, int offset, qint64 expectedGeneration);
     QList<Book> books() const;
     QString filePath(const QString &fileId) const;
-    struct Position { QString locator, timestamp; };
+    using Position = ReadingPosition;
+    QList<Position> readingPositions(const QString &fileId) const;
     Position readingPosition(const QString &fileId) const;
-    void saveLocation(const QString &fileId, const QString &location);
+    void saveLocation(const QString &fileId, const Position &position);
+    void upgradeLocation(const QString &fileId, const Position &original, const Position &converted);
+    void exportEpub(const QString &fileId, const QString &destination) const;
     QVariantList readerMarks(const QString &fileId) const;
     void setReaderMark(const QString &fileId, const QString &location, const QString &kind,
                        const QString &body, bool remove);

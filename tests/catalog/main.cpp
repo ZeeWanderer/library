@@ -12,6 +12,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTest>
 #include <cstdlib>
 
@@ -227,6 +228,80 @@ private slots:
             QCOMPARE(epubAnchor(path,book,bad).section,0);
     }
 
+    void viewerAtImport()
+    {
+        QTemporaryDir tmp;
+        const auto previous = qgetenv("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            if (previous.isNull()) qunsetenv("XDG_CONFIG_HOME");
+            else qputenv("XDG_CONFIG_HOME",previous);
+        });
+        qputenv("XDG_CONFIG_HOME",tmp.path().toUtf8());
+        const auto source = tmp.filePath("original.epub");
+        writeNovel(source,true);
+        const auto directory = tmp.filePath("calibre/viewer/annots");
+        QVERIFY(QDir().mkpath(directory));
+        const auto key = QCryptographicHash::hash(source.toUtf8(),QCryptographicHash::Sha256).toHex();
+        QFile profile(directory+"/"+key+".json");
+        QVERIFY(profile.open(QIODevice::WriteOnly));
+        profile.write(R"json([{"type":"last-read","pos_type":"epubcfi","pos":"epubcfi(/8/2/4/2/1:0)","timestamp":"2025-06-01T00:00:00Z"}])json");
+        profile.close();
+        const auto root = tmp.filePath("managed");
+        Catalog::create(root);
+        Catalog catalog(root);
+        const auto file = catalog.importFile({source,"Books"});
+        QVERIFY(profile.remove());
+        QCOMPARE(catalog.readingPositions(file).size(),2);
+        QCOMPARE(catalog.readingPosition(file).source,"viewer");
+        const auto exported = tmp.filePath("copy.epub");
+        catalog.exportEpub(file,exported);
+        QCOMPARE(readEpub(exported).locator,"epubcfi(/8/2/4/2/1:0)");
+        QCOMPARE(readEpub(source).locator,readEpub(catalog.filePath(file)).locator);
+    }
+
+    void positionIdentity()
+    {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("original.epub");
+        writeChapters(path,{"<p>Original chapter</p>","<p>Other chapter</p>"});
+        const auto book = readEpub(path,false,true);
+        const auto point = epubAnchor(path,book,"epubcfi(/2/2/4/2/1:1)");
+        const auto saved = portablePosition(path,point,"text-v2:1:1:1:0:1:riginalchapter","2026-01-01T00:00:00Z");
+        bool compatible = false;
+        QCOMPARE(savedAnchor(path,book,saved,compatible).offset,1);
+        QVERIFY(compatible);
+        const auto replacement = tmp.filePath("replacement.epub");
+        writeChapters(replacement,{"<p>Unrelated document</p>","<p>Other chapter</p>"});
+        QCOMPARE(savedAnchor(replacement,readEpub(replacement,false,true),saved,compatible).section,0);
+        QVERIFY(!compatible);
+        QVERIFY(!embedExportPosition(replacement,saved));
+        QVERIFY(readEpub(replacement).locator.isEmpty());
+    }
+
+    void relocateWithOriginalQuote()
+    {
+        QTemporaryDir tmp;
+        const auto original = tmp.filePath("story.epub");
+        const QByteArray body = "<p>Beyond the harbour at dawn, the little boat sails out to sea.</p>";
+        writeChapters(original,{body});
+        const auto point = epubAnchor(original,readEpub(original,false,true),"epubcfi(/2/2/4/2/1:28)");
+        const auto saved = portablePosition(original,point,"cache","2026-01-01T00:00:00Z");
+        QCOMPARE(saved.quoteBefore,"Beyond the harbour at dawn, ");
+        QCOMPARE(saved.quoteAfter,"the little boat sails out to sea.");
+        const auto revised = tmp.filePath("revised.epub");
+        writeChapters(revised,{"<p>New preface</p>"+body});
+        bool compatible = true;
+        const auto recovered = savedAnchor(revised,readEpub(revised,false,true),saved,compatible);
+        QVERIFY(!compatible);
+        QCOMPARE(recovered.after,point.after);
+        QVERIFY(embedExportPosition(revised,saved));
+        QCOMPARE(readEpub(revised).locator,"epubcfi(/2/2/4/4/1:28)");
+        const auto repeated = tmp.filePath("repeated.epub");
+        writeChapters(repeated,{body+body});
+        QCOMPARE(savedAnchor(repeated,readEpub(repeated,false,true),saved,compatible).section,0);
+        QVERIFY(!embedExportPosition(repeated,saved));
+    }
+
     void calibreRoundTrip()
     {
         QTemporaryDir temp;
@@ -292,6 +367,12 @@ private slots:
         const auto mixed = temp.filePath("mixed.epub");
         writeNovel(mixed,false,3,0,legacy+"my bookmark*|!|?|*2*|!|?|*/2/4/2/1:1");
         QVERIFY(!updateEpubPosition(mixed,point,stamp));
+
+        // A lenient second decode would turn damaged annotation data into
+        // an empty array and discard all the other marks on export.
+        const auto malformed = temp.filePath("malformed.epub");
+        writeNovel(malformed,false,3,0,"encoding=json+base64:\n!"+original.toJson().toBase64());
+        QVERIFY(!embedExportPosition(malformed,{dest,stamp}));
     }
 
     void guidanceUpgrade()
@@ -494,9 +575,17 @@ private slots:
         QVERIFY(!QFileInfo::exists(marker));
     }
 
+    void catalogUpgrade_data()
+    {
+        QTest::addColumn<int>("version");
+        QTest::newRow("v1") << 1;
+        QTest::newRow("v2") << 2;
+    }
+
     void catalogUpgrade()
     {
-        // Start from the shipped v1 schema, not a v2 file with a changed version.
+        QFETCH(int,version);
+        // Construct both published formats using their actual migrations.
         QTemporaryDir temp;
         const auto root = temp.path();
         QFile schema(":/catalog.sql");
@@ -522,18 +611,26 @@ private slots:
                       + "','story.epub',X'" + QString::fromLatin1(digest) + "'," + QString::number(bytes.size()) + ")");
         execute(root, "INSERT INTO progress VALUES ('" + file + "','embedded','epubcfi(/6/4)','2026-10-01T00:00:00Z')");
         execute(root, "INSERT INTO import_receipt SELECT sha256,sha256,sha256,id FROM book_file");
+        if (version == 2) {
+            QFile v2(":/catalog-v2.sql");
+            QVERIFY(v2.open(QFile::ReadOnly));
+            for (const auto &statement : QString::fromUtf8(v2.readAll()).split(';'))
+                if (!statement.trimmed().isEmpty())
+                    execute(root,statement);
+        }
 
         for (const auto access : {Catalog::Access::ReadOnly, Catalog::Access::Curation})
             QVERIFY_THROWS_EXCEPTION(std::runtime_error, (Catalog{root, access}));
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, (Catalog{root, Catalog::Access::Desktop, "different"}));
-        execute(root, "PRAGMA user_version", 1);
+        execute(root, "PRAGMA user_version", version);
 
         // An orphan survives all ALTERs and the version bump. Both must roll back.
         execute(root, "INSERT INTO edition VALUES ('bad','missing')");
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, Catalog{root});
-        execute(root, "PRAGMA user_version", 1);
-        execute(root, "SELECT count(*) FROM pragma_table_info('library') WHERE name='generation'", 0);
-        execute(root, "SELECT count(*) FROM sqlite_master WHERE name='file_origin'", 0);
+        execute(root, "PRAGMA user_version", version);
+        execute(root, "SELECT count(*) FROM pragma_table_info('library') WHERE name='generation'", version-1);
+        execute(root, "SELECT count(*) FROM sqlite_master WHERE name='file_origin'", version-1);
+        execute(root, "SELECT count(*) FROM pragma_table_info('progress') WHERE name='fallback'", 0);
         execute(root, "DELETE FROM edition WHERE id='bad'");
 
         for (const auto access : {Catalog::Access::Desktop, Catalog::Access::ReadOnly, Catalog::Access::Curation}) {
@@ -544,19 +641,24 @@ private slots:
             QCOMPARE(books.first().fileId, file);
             QCOMPARE(books.first().revision, 7);
             QCOMPARE(books.first().locator, "epubcfi(/6/4)");
+            const auto saved = catalog.readingPosition(file);
+            QCOMPARE(saved.locator,books.first().locator);
+            QCOMPARE(saved.source,"embedded");
+            QCOMPARE(saved.timestamp,"2026-10-01T00:00:00Z");
+            QVERIFY(saved.fallback.isEmpty() && saved.sectionHash.isEmpty());
             QCOMPARE(catalog.filePath(file), book.fileName());
             QCOMPARE(catalog.generation(), 0);
         }
         book.close();
         QVERIFY(book.open(QFile::ReadOnly));
         QCOMPARE(book.readAll(), bytes);
-        execute(root, "PRAGMA user_version", 2);
+        execute(root, "PRAGMA user_version", 3);
         execute(root, "SELECT count(*) FROM import_receipt WHERE file_id='" + file + "'", 1);
         execute(root, "SELECT count(*) FROM sqlite_master WHERE name IN ('cover_choice','bibliography','reader_mark')", 0);
 
         Catalog stale(root);
         execute(root, "PRAGMA user_version=999");
-        QVERIFY_THROWS_EXCEPTION(std::runtime_error, stale.saveLocation(file, "epubcfi(/8/2)"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, stale.saveLocation(file, {"epubcfi(/8/2)","2026-01-01T01:00:00Z"}));
         execute(root, "SELECT count(*) FROM progress", 1);
         execute(root, "PRAGMA user_version", 999);
     }
@@ -751,7 +853,7 @@ private slots:
                      "position=10,tags='[\"fantasy\"]',cover_path='attachments/covers/../../catalog.sqlite'");
         execute(root,"INSERT INTO file_origin SELECT id,'Fiction/Cycle/10.5.pdf','{}' FROM book_file "
                      "WHERE original_name='A.pdf'");
-        execute(root,"INSERT INTO progress SELECT file_id,'viewer','epubcfi(/8/2)','2027-01-10T00:00:00Z' FROM progress");
+        execute(root,"INSERT INTO progress(file_id,source,locator,observed_at) SELECT file_id,'viewer','epubcfi(/8/2)','2027-01-10T00:00:00Z' FROM progress");
         Catalog reopened(root);
         QCOMPARE(reopened.id(), id);
         const auto snapshot = reopened.snapshot();

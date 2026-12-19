@@ -15,7 +15,7 @@ Item {
     readonly property var ids: Object.keys(chosen)
     readonly property int count: ids.length
     readonly property alias menu: context
-    readonly property bool blocked: context.visible || editor.visible || finder.visible || files.visible
+    readonly property bool blocked: context.visible || editor.visible || finder.visible || files.visible || exportBook.visible
     readonly property string commonSection: {
         if (!count) return ""
         const name = chosen[ids[0]].section
@@ -103,10 +103,12 @@ Item {
             { label: selected ? "Deselect" : "Select", group: true },
             { label: selected && actions.count > 1 ? "Move " + actions.count + " books…" : "Move to collection…" }
         ].concat(actions.subject && actions.subject.epub ?
-                 [{ label: "Open in Calibre", disabled: !actions.subject.available, group: true }] : [])
+                 [{ label: "Open in Calibre", disabled: !actions.subject.available, group: true },
+                  { label: "Export EPUB…", disabled: !actions.subject.available }] : [])
         onTriggered: index => {
             if (index === 0) actions.shelf.openIn(actions.subject.fileId)
             else if (index === 4) actions.shelf.openCalibre(actions.subject.fileId)
+            else if (index === 5) exportBook.open()
             else if (index === 1) actions.edit(actions.subject)
             else if (index === 2) actions.toggle(actions.subject, -1, false)
             else {
@@ -117,6 +119,16 @@ Item {
                 actions.requestMove()
             }
         }
+    }
+    Dialogs.FileDialog {
+        id: exportBook
+        objectName: "exportBook"
+        title: "Export EPUB with reading position"
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ["EPUB books (*.epub)"]
+        defaultSuffix: "epub"
+        options: Dialogs.FileDialog.DontConfirmOverwrite
+        onAccepted: actions.shelf.exportEpub(actions.subject.fileId,selectedFile)
     }
     Dialogs.FileDialog {
         id: files

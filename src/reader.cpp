@@ -35,7 +35,8 @@ struct Batch {
     PageLayout layout;
     bool preview = false, embeddedProgress = false;
     bool rtl = false, single = false, fixed = false;
-    QString error, cursor, localState, title, author;
+    QString error, cursor, localState, title, author, warning;
+    Catalog::Position upgrade;
     ManagedFile managed;
     ReadingIndex index;
     QVariantList marks;
@@ -90,11 +91,10 @@ QString looseState(const QString &path, const QString &directory, const std::ato
     return directory+"/"+digest.result().toHex()+".ini";
 }
 
-void saveLoose(const QString &file, const QString &key, const QVariant &value, const QString &timestamp = {})
+void saveMarks(const QString &file, const QVariantList &marks)
 {
     QSettings settings(file,QSettings::IniFormat);
-    settings.setValue(key,value);
-    if (!timestamp.isEmpty()) settings.setValue("timestamp",timestamp);
+    settings.setValue("marks",marks);
     settings.sync();
     if (settings.status() != QSettings::NoError)
         throw std::runtime_error("Could not save local reader data.");
@@ -129,27 +129,25 @@ void saveEmbedded(const QString &source, const QString &state, const TextAnchor 
     }
 }
 
-void prefer(Catalog::Position &saved, const Publication &book)
+TextAnchor passage(const ReadingIndex &index, const QString &cursor, int page)
 {
-    const auto observed = QDateTime::fromString(saved.timestamp,Qt::ISODateWithMs);
-    if (!book.locator.isEmpty() && (!observed.isValid() ||
-        QDateTime::fromString(book.timestamp,Qt::ISODateWithMs) > observed))
-        saved = {book.locator,book.timestamp};
-}
-
-// Calibre names the standalone viewer record after the exact absolute path.
-// Read only this edition on open. Never scan the viewer profile or write it.
-void checkViewer(const QString &path, Catalog::Position &saved)
-{
-    const auto key = QCryptographicHash::hash(path.toUtf8(),QCryptographicHash::Sha256).toHex();
-    const QStringList roots{QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
-        QDir::homePath()+"/.var/app/com.calibre_ebook.calibre/config"};
-    for (const auto &root : roots) {
-        QFile f(root+"/calibre/viewer/annots/"+key+".json");
-        const QFileInfo info(f);
-        if (info.isFile() && !info.isSymLink() && info.size() <= 8*1024*1024 && f.open(QIODevice::ReadOnly))
-            prefer(saved,calibreAnnotations(f.read(8*1024*1024)));
+    const auto parts = cursor.split(':');
+    if (parts.size() != 7 || parts.first() != "text-v2") return {};
+    const int section = parts[1].toInt();
+    if (section < 1 || section > index.spinePages.size()) return {};
+    const auto range = index.sectionText(section);
+    auto point = TextAnchor::at(range,section,parts[2].toInt());
+    const int first = index.spinePages[section-1];
+    if (range.isEmpty()) {
+        const int count = index.spinePages.value(section,index.pages.size()+1)-first;
+        point.vertical = 100.0 * (page-first) / count;
+    } else if (parts[4].toInt() > 0) {
+        // This leaf shares the following page's text offset. Only the first
+        // leaf has a known DOM position. Keep a local cursor for later plates.
+        if (page != first) return {};
+        point.bodyStart = true;
     }
+    return point;
 }
 
 // A full-height SVG can leave a blank leaf on either side of the
@@ -180,16 +178,37 @@ int platePage(ReaderRenderer &worker, Batch &batch, int first, int count, const 
     return found;
 }
 
-Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, const std::atomic_bool &stop,
-             Catalog::Position saved, PageLayout layout, QSize singlePage, bool initial, QPromise<Batch> &updates)
+int resolveAnchor(const TextAnchor &anchor, ReaderRenderer &worker, Batch &result, const std::atomic_bool &stop)
+{
+    if (anchor.section <= 0) return 0;
+    const auto &index = result.index;
+    const auto range = index.sectionText(anchor.section);
+    if (anchor.before.isEmpty() && anchor.after.isEmpty()) {
+        if (anchor.section > index.spinePages.size()) return 0;
+        const int first = index.spinePages[anchor.section-1];
+        const int count = index.spinePages.value(anchor.section,result.total+1)-first;
+        if (anchor.singleImage)
+            return range.isEmpty() ? platePage(worker,result,first,count,stop) : 0;
+        return first + std::min(count-1,qRound(anchor.vertical*count/100));
+    }
+    const int pos = anchor.resolve(range);
+    if (pos < 0 || range.isEmpty()) return 0;
+    const int cursor = int(range.data()-index.text.constData()) + std::min(pos,int(range.size())-1);
+    const int page = index.pageFor(cursor);
+    result.cursor = index.location(page,cursor-index.starts[page-1]);
+    return page;
+}
+
+Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested,
+             const std::atomic_bool &stop, QList<ReadingPosition> positions, PageLayout layout,
+             QSize singlePage, bool initial, QPromise<Batch> &updates)
 {
     Batch result;
     if (requested.isEmpty()) {
-        TextAnchor anchor;
-        QStringList spine;
-        if (path.endsWith(".epub",Qt::CaseInsensitive)) {
-            const auto book = readEpub(path,false,true);
-            spine = book.spine;
+        Publication book;
+        const bool epub = path.endsWith(".epub",Qt::CaseInsensitive);
+        if (epub) {
+            book = readEpub(path,false,true);
             result.title = book.title;
             result.author = book.author;
             result.rtl = book.rightToLeft;
@@ -197,9 +216,7 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
             result.single = book.singlePages;
             if (initial) {
                 result.embeddedProgress = !book.locator.isEmpty() || book.legacyProgress;
-                prefer(saved,book);
-                checkViewer(path,saved);
-                if (saved.locator.startsWith("epubcfi(")) anchor = epubAnchor(path,book,saved.locator);
+                includeEpubPositions(positions,path,book);
             }
         }
         // Spine restrictions are known only after reading the package.
@@ -219,31 +236,51 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
                 updates.addResult(std::move(visible));
             }
         };
-        result.index = worker.open(path,layout,spine,stop,saved.locator,show);
+        // The fast preview may use a cached offset only for the same chapter.
+        const auto primary = positions.value(0);
+        bool compatible = true;
+        TextAnchor anchor;
+        if (primary.locator.startsWith("epubcfi("))
+            anchor = savedAnchor(path,book,primary,compatible);
+        QString preview = primary.locator;
+        if (compatible && anchor.section && primary.fallback.section(':',1,1).toInt() == anchor.section)
+            preview = primary.fallback;
+        result.index = worker.open(path,layout,book.spine,stop,preview,show);
         if (stop) return {};
         result.total = result.index.pages.size();
         if (result.total > 0) {
-            const auto &index = result.index;
-            result.resume = index.pageAt(saved.locator,&result.cursor);
-            const auto range = index.sectionText(anchor.section);
-            const auto pos = anchor.resolve(range);
-            if (anchor.section > 0 && anchor.section <= index.spinePages.size() && anchor.before.isEmpty()
-                && anchor.after.isEmpty()) {
-                const int first = index.spinePages[anchor.section-1];
-                const int count = index.spinePages.value(anchor.section,result.total+1)-first;
-                if (!anchor.singleImage)
-                    result.resume = first + std::min(count-1,qRound(anchor.vertical*count/100));
-                else if (range.isEmpty())
-                    result.resume = platePage(worker,result,first,count,stop);
-            } else if (pos >= 0 && !range.isEmpty()) {
-                const auto base = range.data() - index.text.constData();
-                const int cursor = int(base) + std::min(pos,int(range.size())-1);
-                result.resume = index.pageFor(cursor);
-                result.cursor = index.location(result.resume,cursor-index.starts[result.resume-1]);
+            result.resume = 0;
+            for (int i = 0; i < positions.size() && !stop; ++i) {
+                const auto &saved = positions[i];
+                const bool portable = saved.locator.startsWith("epubcfi(");
+                if (portable) {
+                    if (i) anchor = savedAnchor(path,book,saved,compatible);
+                    result.resume = resolveAnchor(anchor,worker,result,stop);
+                    // Bookmarks and notes keep the original cursor as their
+                    // key. A different fallback page after reflow alone must
+                    // not give the same passage a different identity.
+                    if (result.resume && !result.cursor.isEmpty() && compatible
+                        && result.cursor.section(':',0,4) == saved.fallback.section(':',0,4)
+                        && result.cursor.section(':',6) == saved.fallback.section(':',6))
+                        result.cursor = saved.fallback;
+                    if (!result.resume && compatible && !saved.fallback.isEmpty()
+                        && saved.fallback.section(':',1,1).toInt() == anchor.section)
+                        result.resume = result.index.pageAt(saved.fallback,&result.cursor,true);
+                } else {
+                    result.resume = result.index.pageAt(saved.locator,&result.cursor,initial && epub);
+                }
+                if (result.resume > 0 && result.resume <= result.total) {
+                    if (i) result.warning = "The latest position could not be verified. An earlier saved position is shown.";
+                    else if (initial && epub && saved.source == "library" && saved.locator.startsWith("text-v"))
+                        result.upgrade = saved;
+                    break;
+                }
+                result.resume = 0;
+                result.cursor.clear();
             }
             if (stop) return {};
-            if (!result.resume && saved.locator.startsWith("epubcfi("))
-                qWarning("Could not resolve the saved EPUB position. Leaving the original locator intact.");
+            if (!result.resume && !positions.isEmpty())
+                result.warning = "The saved position could not be verified. The book is open at the beginning.";
             result.resume = std::clamp(result.resume,1,result.total);
             const int start = result.resume - (result.resume-1)%2;
             if (result.pages.contains(start) && (start == result.total || result.pages.contains(start+1))) {
@@ -383,7 +420,7 @@ void ReaderDocument::mark(int page, const QString &kind, const QString &body, co
     if (!remove) annotations << QVariantMap{{"location",key},{"kind",kind},{"label",body}};
     emit indexChanged();
     if (!localState.isEmpty())
-        return write([file=localState,list=annotations] { saveLoose(file,"marks",list); });
+        return write([file=localState,list=annotations] { saveMarks(file,list); });
     write([root=root,libraryId=libraryId,id=fileId,key,kind,body,remove] {
         Catalog(root,Catalog::Access::Desktop,libraryId).setReaderMark(id,key,kind,body,remove);
     });
@@ -392,6 +429,7 @@ void ReaderDocument::mark(int page, const QString &kind, const QString &body, co
 void ReaderDocument::jump(int page, const QString &location)
 {
     if (page < 1 || page > total || previewing()) return;
+    if (!warning.isEmpty()) return;
     pending = page;
     pendingLocation = location.isEmpty() ? index.location(page) : location;
     emit pagesChanged();
@@ -400,32 +438,38 @@ void ReaderDocument::jump(int page, const QString &location)
 
 void ReaderDocument::settle(int page)
 {
-    if (!ready(page,1)) return;
+    if (!warning.isEmpty() || !ready(page,1)) return;
     current = page;
     cursor = pendingLocation.isEmpty() ? index.location(current) : std::exchange(pendingLocation,{});
     const auto timestamp = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    const auto point = passage(index,cursor,current);
     if (embeddedProgress && !localState.isEmpty()) {
         pendingExport = {};
-        const auto parts = cursor.split(':');
-        if (parts.size() == 7 && parts.first() == "text-v2") {
-            const int section = parts[1].toInt();
-            if (section > 0 && section <= index.spinePages.size()) {
-                const auto range = index.sectionText(section);
-                auto point = TextAnchor::at(range,section,parts[2].toInt());
-                if (range.isEmpty()) {
-                    const int first = index.spinePages[section-1];
-                    const int count = index.spinePages.value(section,total+1)-first;
-                    point.vertical = 100.0 * (page-first) / count;
-                }
-                pendingExport = [path=path,state=localState,point,timestamp] {
-                    saveEmbedded(path,state,point,timestamp);
-                };
-            }
-        }
+        if (point.section > 0)
+            pendingExport = [path=path,state=localState,point,timestamp] {
+                saveEmbedded(path,state,point,timestamp);
+            };
     }
-    write([root=root,libraryId=libraryId,id=fileId,location=cursor,file=localState,timestamp] {
-        if (!file.isEmpty()) return saveLoose(file,"location",location,timestamp);
-        Catalog(root,Catalog::Access::Desktop,libraryId).saveLocation(id,location);
+    write([root=root,libraryId=libraryId,id=fileId,location=cursor,file=localState,timestamp,point,path=path] {
+        ReadingPosition saved{location,timestamp};
+        if (point.section > 0) {
+            try { saved = portablePosition(path,point,location,timestamp); }
+            catch (const std::exception &e) { qWarning("Saved a local cursor: %s",e.what()); }
+        }
+        if (!file.isEmpty()) {
+            QSettings settings(file,QSettings::IniFormat);
+            settings.setValue("location",saved.locator);
+            settings.setValue("timestamp",saved.timestamp);
+            settings.setValue("fallback",saved.fallback);
+            settings.setValue("spinePath",saved.spinePath);
+            settings.setValue("sectionHash",saved.sectionHash);
+            settings.setValue("quoteBefore",saved.quoteBefore);
+            settings.setValue("quoteAfter",saved.quoteAfter);
+            settings.sync();
+            if (settings.status() != QSettings::NoError) throw std::runtime_error("Could not save reader data.");
+            return;
+        }
+        Catalog(root,Catalog::Access::Desktop,libraryId).saveLocation(id,saved);
     });
     emit pagesChanged();
     prepare();
@@ -527,6 +571,7 @@ void ReaderDocument::prepare()
                     annotations = batch.marks;
                     localState = batch.localState;
                     embeddedProgress = batch.embeddedProgress;
+                    warning = batch.warning;
                     if (!batch.managed.root.isEmpty()) {
                         root = batch.managed.root;
                         libraryId = batch.managed.libraryId;
@@ -537,6 +582,26 @@ void ReaderDocument::prepare()
                     rtl = batch.rtl;
                     single = batch.single;
                     fixed = batch.fixed;
+                }
+                if (!batch.upgrade.locator.isEmpty() && !batch.managed.root.isEmpty()) {
+                    // Conversion is opportunistic. A failed conversion cannot stop
+                    // reading, advance the clock or overwrite a concurrent save.
+                    auto location = batch.cursor;
+                    if (location.startsWith("text-v1:"))
+                        location = batch.index.location(batch.resume,location.section(':',1,1).toInt()-batch.index.starts[batch.resume-1]);
+                    const auto point = passage(batch.index,location,batch.resume);
+                    if (point.section) {
+                        statePool()->start([managed=batch.managed,path=path,point,location,old=batch.upgrade] {
+                            try {
+                                const auto saved = portablePosition(path,point,location,old.timestamp);
+                                if (!saved.fallback.isEmpty())
+                                    Catalog(managed.root,Catalog::Access::Desktop,managed.libraryId)
+                                        .upgradeLocation(managed.fileId,old,saved);
+                            } catch (const std::exception &e) {
+                                qWarning("Kept the original reading position: %s",e.what());
+                            }
+                        });
+                    }
                 }
                 total = batch.total;
                 current = std::clamp(batch.resume,1,total);
@@ -563,7 +628,8 @@ void ReaderDocument::prepare()
         const auto finish = qScopeGuard([&] { updates.finish(); });
         if (*stop) return;
         try {
-            Catalog::Position saved{cursor,{}};
+            QList<ReadingPosition> positions;
+            if (!cursor.isEmpty()) positions.append(ReadingPosition{cursor,{}});
             QVariantList marks;
             QString local;
             ManagedFile managed{root,libraryId,id};
@@ -575,17 +641,22 @@ void ReaderDocument::prepare()
                 local = looseState(path,QFileInfo(QSettings().fileName()).absolutePath()+"/reader",*stop);
                 if (*stop) return;
                 QSettings settings(local,QSettings::IniFormat);
-                saved = {settings.value("location").toString(),settings.value("timestamp").toString()};
+                const auto locator = settings.value("location").toString();
+                if (!locator.isEmpty())
+                    positions.append(ReadingPosition{locator,settings.value("timestamp").toString(),
+                        settings.value("fallback").toString(),settings.value("spinePath").toString(),
+                        settings.value("sectionHash").toByteArray(),"local",
+                        settings.value("quoteBefore").toString(),settings.value("quoteAfter").toString()});
                 marks = settings.value("marks").toList();
             } else if (initial) {
                 Catalog db(managed.root,Catalog::Access::ReadOnly,managed.libraryId);
                 const auto expected = db.filePath(managed.fileId);
                 if (expected.isEmpty() || expected != (root.isEmpty() ? QFileInfo(path).canonicalFilePath() : path))
                     throw std::runtime_error("The book has moved or been replaced.");
-                saved = db.readingPosition(managed.fileId);
+                positions = db.readingPositions(managed.fileId);
                 marks = db.readerMarks(managed.fileId);
             }
-            auto batch = *stop ? Batch{} : render(*worker,path,request,*stop,saved,format,singlePage,initial,updates);
+            auto batch = *stop ? Batch{} : render(*worker,path,request,*stop,std::move(positions),format,singlePage,initial,updates);
             if (!reuse.pages.isEmpty()) {
                 batch.index = reuse;
                 batch.total = reuse.pages.size();

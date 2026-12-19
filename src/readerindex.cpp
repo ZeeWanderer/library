@@ -104,7 +104,7 @@ static int legacyPassage(const QStringList &pages, int first, int last, QStringV
     return -1;
 }
 
-int ReadingIndex::pageAt(const QString &location, QString *resolvedCursor) const
+int ReadingIndex::pageAt(const QString &location, QString *resolvedCursor, bool verify) const
 {
     if (location.startsWith("mupdf-v1:")) return location.sliced(9).toInt();
     const bool scoped = location.startsWith("text-v2:");
@@ -113,12 +113,16 @@ int ReadingIndex::pageAt(const QString &location, QString *resolvedCursor) const
     if (parts.size() != (scoped ? 7 : 5)) return 0;
     const int section = scoped ? parts[1].toInt() : 0;
     const bool resolved = section > 0 && section <= spinePages.size();
+    if (verify && scoped && !resolved) return 0;
     const int first = resolved ? spinePages[section-1] : 1;
     const int last = resolved ? spinePages.value(section,starts.size()+1)-1 : starts.size();
     const int base = starts[first-1];
     if (text.isEmpty() && !resolved) return parts[parts.size()-2].toInt();
     const auto range = sectionText(section);
-    int offset = std::clamp(parts[resolved ? 2 : scoped ? 3 : 1].toInt(),0,int(range.size()));
+    bool valid;
+    const int requested = parts[resolved ? 2 : scoped ? 3 : 1].toInt(&valid);
+    if (verify && (!valid || requested < 0 || (parts.last().isEmpty() && requested != range.size()))) return 0;
+    int offset = std::clamp(requested,0,int(range.size()));
     const auto &context = parts.last();
     bool relocated = false;
     if (!context.isEmpty() && range.mid(offset,context.size()) != context) {
@@ -128,7 +132,7 @@ int ReadingIndex::pageAt(const QString &location, QString *resolvedCursor) const
         if (recovered >= 0) {
             offset = recovered;
             relocated = true;
-        }
+        } else if (verify) return 0;
     }
     const int blank = std::clamp(parts[parts.size()-3].toInt(),0,last-first);
     const int page = std::max(first,std::min(last,pageFor(base+offset))-blank);
