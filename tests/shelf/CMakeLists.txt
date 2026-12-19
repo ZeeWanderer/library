@@ -17,7 +17,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(concurrent-test PRIVATE library_shelf library_reader library_core Qt6::Test)
     add_dependencies(concurrent-test library)
     qt_add_executable(engine-test engine.cpp)
-    target_link_libraries(engine-test PRIVATE library_reader library_core Qt6::Test)
+    target_link_libraries(engine-test PRIVATE library_reader library_core Qt6::Quick Qt6::Test)
     add_test(NAME reader_engine COMMAND engine-test)
     set_tests_properties(reader_engine PROPERTIES TIMEOUT 30)
 

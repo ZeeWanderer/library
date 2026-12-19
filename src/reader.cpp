@@ -152,6 +152,34 @@ void checkViewer(const QString &path, Catalog::Position &saved)
     }
 }
 
+// A full-height SVG can leave a blank leaf on either side of the
+// illustration. Inspect only that bounded case, and only when the DOM
+// identified one image. Coordinates on the image are local to that image.
+int platePage(ReaderRenderer &worker, Batch &batch, int first, int count, const std::atomic_bool &stop)
+{
+    if (count == 1) return first;
+    if (count > 3) return 0;
+    QList<int> candidates;
+    for (int page = first; page < first+count; ++page) {
+        if (!batch.index.pages[page-1].isEmpty()) return 0;
+        candidates << page;
+    }
+    auto pages = worker.paint(candidates,batch.layout,stop);
+    if (pages.size() != count) return 0;
+    int found = 0;
+    for (auto it = pages.cbegin(); it != pages.cend(); ++it) {
+        const auto &image = it.value();
+        // Premultiplied RGBA is entirely zero on an untouched page.
+        const auto pixels = image.constBits();
+        if (std::any_of(pixels,pixels+image.sizeInBytes(),[](uchar b) { return b != 0; })) {
+            if (found) return 0;
+            found = it.key();
+        }
+    }
+    if (found) batch.pages = std::move(pages);
+    return found;
+}
+
 Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, const std::atomic_bool &stop,
              Catalog::Position saved, PageLayout layout, QSize singlePage, bool initial, QPromise<Batch> &updates)
 {
@@ -196,25 +224,29 @@ Batch render(ReaderRenderer &worker, const QString &path, QList<int> requested, 
         result.total = result.index.pages.size();
         if (result.total > 0) {
             const auto &index = result.index;
-            result.resume = index.pageAt(saved.locator);
-            if (result.resume > 0 && (saved.locator.startsWith("text-v1:") || saved.locator.startsWith("text-v2:")))
-                result.cursor = saved.locator;
+            result.resume = index.pageAt(saved.locator,&result.cursor);
             const auto range = index.sectionText(anchor.section);
             const auto pos = anchor.resolve(range);
             if (anchor.section > 0 && anchor.section <= index.spinePages.size() && anchor.before.isEmpty()
                 && anchor.after.isEmpty()) {
                 const int first = index.spinePages[anchor.section-1];
                 const int count = index.spinePages.value(anchor.section,result.total+1)-first;
-                result.resume = first + std::min(count-1,qRound(anchor.vertical*count/100));
+                if (!anchor.singleImage)
+                    result.resume = first + std::min(count-1,qRound(anchor.vertical*count/100));
+                else if (range.isEmpty())
+                    result.resume = platePage(worker,result,first,count,stop);
             } else if (pos >= 0 && !range.isEmpty()) {
                 const auto base = range.data() - index.text.constData();
                 const int cursor = int(base) + std::min(pos,int(range.size())-1);
                 result.resume = index.pageFor(cursor);
                 result.cursor = index.location(result.resume,cursor-index.starts[result.resume-1]);
             }
+            if (stop) return {};
+            if (!result.resume && saved.locator.startsWith("epubcfi("))
+                qWarning("Could not resolve the saved EPUB position. Leaving the original locator intact.");
             result.resume = std::clamp(result.resume,1,result.total);
             const int start = result.resume - (result.resume-1)%2;
-            if (result.pages.contains(start)) {
+            if (result.pages.contains(start) && (start == result.total || result.pages.contains(start+1))) {
                 result.pages.remove(result.total+1);
                 return result;
             }

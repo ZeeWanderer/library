@@ -4,7 +4,7 @@ vcpkg_download_distfile(archive
     URLS "https://mupdf.com/downloads/archive/mupdf-${VERSION}-source.tar.gz"
     FILENAME "mupdf-${VERSION}-source.tar.gz"
     SHA512 525f1fb4e1a6f0e3c333fadfa4dc96ea68fd4b4fe69d667cda2247146bdbd9a3a2b0b4e550c7f773a5901523d52044b6da4bd6e0b9597e92bf87b9823d0407c0)
-vcpkg_extract_source_archive(source ARCHIVE "${archive}")
+vcpkg_extract_source_archive(source ARCHIVE "${archive}" PATCHES xml-utf8.patch)
 vcpkg_cmake_get_vars(variables)
 include("${variables}")
 find_program(make NAMES gmake make REQUIRED)

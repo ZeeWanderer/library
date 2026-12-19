@@ -37,7 +37,7 @@ export struct ReadingIndex {
     QStringList pages;
     QVariantList contents;
     QString location(int page, int offset = 0) const;
-    int pageAt(const QString &location) const;
+    int pageAt(const QString &location, QString *resolvedCursor = nullptr) const;
     int pageFor(int offset) const;
     QStringView sectionText(int section) const;
     QVariantList search(const QString &query, std::stop_token stop = {}) const;

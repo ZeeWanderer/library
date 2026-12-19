@@ -19,6 +19,7 @@ module;
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <zip.h>
 
 module library.epub;
@@ -228,6 +229,7 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
     Artwork artwork;
     bool ambiguous = false;
     QHash<QString, QString> manifest;
+    QList<int> nonLinear;
     while (!xml.atEnd()) {
         xml.readNext();
         if (!xml.isStartElement())
@@ -241,9 +243,11 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
             book.author = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
         else if (withSpine && name == u"item")
             manifest.insert(attrs.value("id").toString(),attrs.value("href").toString());
-        else if (withSpine && name == u"itemref")
+        else if (withSpine && name == u"itemref") {
+            auto &order = attrs.value("linear") == u"no" ? nonLinear : book.calibreOrder;
+            order.append(int(book.spine.size()));
             book.spine << attrs.value("idref").toString();
-        else if (name == u"spine")
+        } else if (name == u"spine")
             book.rightToLeft = attrs.value("page-progression-direction") == u"rtl";
         else if (name == u"meta" && attrs.value("property") == u"rendition:layout")
             book.fixedLayout = xml.readElementText().trimmed() == "pre-paginated";
@@ -264,6 +268,10 @@ Publication readEpub(const QString &path, bool withCover, bool withSpine)
     if (ambiguous) book.isbn.clear();
     if (xml.hasError())
         throw std::runtime_error("The EPUB package document could not be read.");
+    // Calibre's viewer enumerates non-linear documents last. MuPDF and
+    // standard package CFIs still address the unmodified OPF spine.
+    book.calibreOrder.append(nonLinear);
+    book.spineIds = book.spine;
     for (auto &entry : book.spine) {
         const QUrl url(manifest.value(entry));
         entry = url.isEmpty() || !url.isRelative() ? QString{} :
@@ -315,8 +323,8 @@ int TextAnchor::resolve(QStringView text) const
 namespace {
 // CFI element steps are even. Text between two elements has the intervening
 // odd step, even when XML splits it across entity or CDATA boundaries.
-template<class Visit>
-bool visitBody(const QByteArray &data, Visit visit)
+template<class Visit, class ElementVisitor = std::nullptr_t>
+bool visitBody(const QByteArray &data, Visit visit, ElementVisitor start = nullptr)
 {
     QXmlStreamReader xml(data);
     struct Element { QString path; int children = 0, offset = 0; };
@@ -337,6 +345,8 @@ bool visitBody(const QByteArray &data, Visit visit)
                 body = true;
                 node = "/4"; // The HTML DOM always has a head.
             }
+            if constexpr (!std::is_same_v<ElementVisitor, std::nullptr_t>)
+                if (body) start(node,xml);
             elements.append(Element{node});
         } else if (xml.isEndElement() && !elements.isEmpty()) {
             elements.removeLast();
@@ -382,42 +392,118 @@ bool replaceMember(zip_t *archive, zip_int64_t index, const QByteArray &data)
 }
 }
 
+namespace {
+struct CfiPoint {
+    QString target, parent;
+    QHash<QString,QString> ids;
+    int offset = 0;
+    bool calibre = false;
+    bool spatial = false;
+    double vertical = 0;
+
+    TextAnchor resolve(const QByteArray &data, int section) const
+    {
+        QString text;
+        int cursor = -1, remaining = offset, images = 0, matched = 0;
+        bool reached = false, image = false;
+        const auto element = [&](const QString &node, const QXmlStreamReader &xml) {
+            const bool illustration = xml.name() == u"img" || xml.name() == u"image";
+            if (node == target) reached = true;
+            if (spatial && illustration) {
+                ++images;
+                // Calibre can point to the containing div or SVG viewport.
+                image = node == target || node.startsWith(target + "/");
+            }
+            const auto assertion = ids.constFind(node);
+            if (assertion != ids.cend()) {
+                const auto attrs = xml.attributes();
+                if (attrs.value("id") == *assertion || attrs.value("xml:id") == *assertion)
+                    ++matched;
+            }
+        };
+        const auto characters = [&](const QString &node, int, QStringView run) {
+            if (node == target) reached = true;
+            // Calibre's node_for_text_offset walks direct text siblings from
+            // the target (which can itself be an inline element). Nested
+            // content contributes to the passage but not to this UTF-16 count.
+            const auto direct = [&] { return QStringView(node).left(node.lastIndexOf('/')) == parent; };
+            const bool eligible = calibre ? reached && direct() : node == target;
+            if (!spatial && cursor < 0 && eligible) {
+                if (remaining <= run.size())
+                    cursor = int(text.size() + readingText(run.left(remaining)).size());
+                else
+                    remaining -= int(run.size());
+            }
+            text += readingText(run);
+        };
+        if (!visitBody(data,characters,element) || matched != ids.size() || !reached) return {};
+        if (spatial) {
+            if (!image || images != 1 || !text.isEmpty()) return {};
+            return {{},{},section,0,vertical,true};
+        }
+        return TextAnchor::at(text,section,cursor);
+    }
+};
+}
+
 TextAnchor epubAnchor(const QString &path, const Publication &book, QString cfi)
 {
     if (cfi.size() > 2048 || cfi.contains('^')) return {};
-    static const QRegularExpression assertion(R"(\[[^\[\]]*\])");
-    static const QRegularExpression point(R"(^epubcfi\(/6/(\d+)!((?:/\d+)+):(\d+)\)$)");
-    static const QRegularExpression calibre(R"(^epubcfi\(/(\d+)/2((?:/\d+)+)(?::(\d+))?\)$)");
-    static const QRegularExpression plate(R"(^epubcfi\(/(\d+)/2/4@0:(\d+(?:\.\d+)?)\)$)");
-    cfi.remove(assertion);
-    const auto image = plate.match(cfi);
-    if (image.hasMatch()) {
-        const int step = image.captured(1).toInt();
-        const double vertical = image.captured(2).toDouble();
-        if (step < 2 || step % 2 || step/2 > book.spine.size() || vertical > 100) return {};
-        return {{},{},step/2,0,vertical};
-    }
-    auto match = point.match(cfi);
-    if (!match.hasMatch()) match = calibre.match(cfi);
-    if (!match.hasMatch()) return {};
-    const int step = match.captured(1).toInt();
+    // Keep package CFIs and Calibre viewer paths distinct, including their
+    // offset semantics. Only accept simple element ID assertions.
+    static const QRegularExpression prefix(R"(^epubcfi\(/(?:6/(\d+)(?:\[([^\[\]]+)\])?!|(\d+)/2)(/.+)\)$)");
+    static const QRegularExpression tail(R"(^((?:/\d+(?:\[[^\[\]]+\])?)+)(?::(\d+)|@(\d+(?:\.\d+)?):(\d+(?:\.\d+)?))?$)");
+    const auto head = prefix.match(cfi);
+    if (!head.hasMatch()) return {};
+    CfiPoint point;
+    point.calibre = head.hasCaptured(3);
+    const int step = head.captured(point.calibre ? 3 : 1).toInt();
     if (step < 2 || step % 2 || step/2 > book.spine.size()) return {};
-    const QString target = match.captured(2);
-    if (target == "/4" && !match.hasCaptured(3)) return {{},{},step/2,0};
-    bool ok;
-    const auto offset = match.captured(3).toInt(&ok);
-    if (!ok) return {};
-    const QString file = book.spine.at(step/2-1);
+    const int raw = step/2 - 1;
+    if (head.hasCaptured(2) && head.captured(2) != book.spineIds.value(raw)) return {};
+    const int item = point.calibre ? book.calibreOrder.value(raw,raw) : raw;
+    const auto match = tail.match(head.captured(4));
+    if (!match.hasMatch()) return {};
+    const auto steps = match.captured(1).split('/',Qt::SkipEmptyParts);
+    int last = 0;
+    for (const auto &part : steps) {
+        if (last % 2) return {};
+        const auto bracket = part.indexOf('[');
+        const auto number = part.left(bracket);
+        last = number.toInt();
+        if (last < 1) return {};
+        point.parent = point.target;
+        point.target += "/" + number;
+        if (bracket >= 0) {
+            if (last % 2) return {};
+            point.ids.insert(point.target,part.mid(bracket+1,part.size()-bracket-2));
+        }
+    }
+    if (!point.target.startsWith("/4/") && point.target != "/4") return {};
+    if (match.hasCaptured(3)) {
+        point.spatial = true;
+        point.vertical = match.captured(4).toDouble();
+        if (last % 2 || match.captured(3).toDouble() > 100 || point.vertical > 100) return {};
+    }
+    if (point.target == "/4" && !match.hasCaptured(2) && point.ids.isEmpty())
+        return {{},{},item+1,0,point.vertical};
+    if (!point.spatial) {
+        bool ok;
+        point.offset = match.captured(2).toInt(&ok);
+        if (!ok || (!point.calibre && !(last % 2))) return {};
+    }
     Archive archive(zip_open(QFile::encodeName(path),ZIP_RDONLY,nullptr),zip_discard);
-    if (!archive || file.isEmpty()) return {};
-    QString text;
-    int cursor = -1;
-    const bool valid = visitBody(member(archive.get(),file),[&](const QString &node, int base, QStringView run) {
-        if (target == node && offset >= base && offset-base <= run.size())
-            cursor = int(text.size() + readingText(run.left(offset-base)).size());
-        text += readingText(run);
-    });
-    return valid ? TextAnchor::at(text,step/2,cursor) : TextAnchor{};
+    if (!archive) return {};
+    const auto resolve = [&](int i) {
+        return point.resolve(member(archive.get(),book.spine.at(i)),i+1);
+    };
+    const auto viewer = resolve(item);
+    if (item == raw || point.ids.isEmpty()) return viewer;
+    // Some saved positions use package order. Only an asserted path that
+    // selects one of the two possible documents can disambiguate them.
+    const auto original = resolve(raw);
+    if (viewer.section && original.section) return {};
+    return viewer.section ? viewer : original;
 }
 
 bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QString &timestamp)
@@ -432,7 +518,10 @@ bool updateEpubPosition(const QString &copy, const TextAnchor &point, const QStr
         rows.append(QJsonObject{{"type","last-read"},{"pos_type","epubcfi"}});
     const int selected = book.legacyProgress ? 0 : readProgress(rows,book);
     if (index < 0 || selected < 0) return false;
-    const auto cfi = calibrePoint(member(archive.get(),book.spine[point.section-1]),point);
+    auto viewerPoint = point;
+    viewerPoint.section = int(book.calibreOrder.indexOf(point.section-1)) + 1;
+    if (!viewerPoint.section) return false;
+    const auto cfi = calibrePoint(member(archive.get(),book.spine[point.section-1]),viewerPoint);
     if (cfi.isEmpty()) return false;
     auto row = rows.at(selected).toObject();
     row["pos"] = cfi;

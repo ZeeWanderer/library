@@ -2,6 +2,7 @@ module;
 
 #include <QRegularExpression>
 #include <QStringList>
+#include <QStringDecoder>
 #include <QVariantList>
 #include <algorithm>
 #include <atomic>
@@ -77,7 +78,33 @@ QString ReadingIndex::location(int page, int offset) const
     return QString("text-v1:%1:%2:%3:%4").arg(start).arg(blank).arg(page).arg(context);
 }
 
-int ReadingIndex::pageAt(const QString &location) const
+// A cursor saved with the previous decoder can contain letters produced
+// by interpreting UTF-8 punctuation as Windows-1252. Reproduce that reading
+// only to locate an exact, unique passage in the newly rendered section.
+static int legacyPassage(const QStringList &pages, int first, int last, QStringView context)
+{
+    if (context.size() < 16 || last > pages.size() ||
+        std::ranges::all_of(context,[](QChar c) { return c.unicode() < 128; })) return -1;
+    QStringDecoder decoder("windows-1252");
+    if (!decoder.isValid()) return -1;
+    QByteArray bytes;
+    for (int i = first-1; i < last; ++i)
+        bytes += pages.at(i).toUtf8();
+    const QString decoded = decoder(bytes);
+    if (decoded.size() != bytes.size()) return -1;
+    const auto legacy = readingText(decoded);
+    auto match = legacy.indexOf(context);
+    if (match < 0 || legacy.indexOf(context,match+1) >= 0) return -1;
+
+    // Each old code unit corresponds to one byte of the real UTF-8 text.
+    for (qsizetype i = 0; i < decoded.size(); ++i) {
+        if (decoded[i].isLetterOrNumber() && match-- == 0)
+            return int(readingText(QString::fromUtf8(bytes.constData(),i)).size());
+    }
+    return -1;
+}
+
+int ReadingIndex::pageAt(const QString &location, QString *resolvedCursor) const
 {
     if (location.startsWith("mupdf-v1:")) return location.sliced(9).toInt();
     const bool scoped = location.startsWith("text-v2:");
@@ -93,12 +120,21 @@ int ReadingIndex::pageAt(const QString &location) const
     const auto range = sectionText(section);
     int offset = std::clamp(parts[resolved ? 2 : scoped ? 3 : 1].toInt(),0,int(range.size()));
     const auto &context = parts.last();
+    bool relocated = false;
     if (!context.isEmpty() && range.mid(offset,context.size()) != context) {
         const auto match = range.indexOf(context);
-        if (match >= 0 && range.indexOf(context,match+1) < 0) offset = int(match);
+        const auto recovered = match < 0 ? legacyPassage(pages,first,last,context)
+                             : range.indexOf(context,match+1) < 0 ? int(match) : -1;
+        if (recovered >= 0) {
+            offset = recovered;
+            relocated = true;
+        }
     }
     const int blank = std::clamp(parts[parts.size()-3].toInt(),0,last-first);
-    return std::max(first,std::min(last,pageFor(base+offset))-blank);
+    const int page = std::max(first,std::min(last,pageFor(base+offset))-blank);
+    if (resolvedCursor)
+        *resolvedCursor = relocated ? this->location(page,base+offset-starts[page-1]) : location;
+    return page;
 }
 
 QVariantList ReadingIndex::search(const QString &term, std::stop_token stop) const

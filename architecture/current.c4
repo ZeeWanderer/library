@@ -67,6 +67,7 @@ model {
     }
     epub = component 'EPUB metadata, artwork and positions' {
       metadata { source 'src/epub.cpp' api 'src/epub.cppm' tests 'tests/epub_fixture.h' }
+      description 'Keep package order for standard CFIs and renderer pages. Map Calibre viewer positions through its linear-first order. Match asserted paths against the two orders when they disagree. Count direct text siblings in UTF-16 for Calibre and a single text node for standard CFIs. Verify image targets independently of text anchors.'
     }
     db = data 'catalog.sqlite' {
       metadata { source 'src/catalog.sql' migration 'src/catalog-v2.sql' }
@@ -109,15 +110,15 @@ model {
     }
     pagination = component 'Page cache and reading position' {
       metadata { source 'src/reader.cpp' header 'src/reader.h' index 'src/readerindex.cpp' api 'src/rendering.cppm' tests 'tests/shelf' }
-      description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Reuse the text index when only display density changes. Managed progress stays in the catalog. On close, save the last committed passage to a standalone EPUB only when the file already has Calibre progress.'
+      description 'Read the outline, spine boundaries and text off the UI thread. Cache eight nearby leaves and retain the visible pair while a jump loads. Map a passage, search hit, bookmark or note by EPUB spine document and text offset where available, otherwise by continuous text or fallback page. Relocate a cursor from the old Windows-1252 decoding only when its exact passage is unique in the corrected section. Reevaluate the visible pair, pending jumps and nearby leaves after each streamed pair. Stop superseded layouts and searches. Serialize state writes on a separate queue that drains at exit. For a fresh start or a scoped EPUB cursor, paint the first or current spread before requesting total pages, outline and search text. Keep the displayed spread until its replacement arrives. Keep the previous layout index and visible pair for fullscreen toggles. Reuse the text index when only display density changes. Managed progress stays in the catalog. On close, save the last committed passage to a standalone EPUB only when the file already has Calibre progress.'
     }
     renderer = component 'Document render thread' {
       metadata { source 'src/readerrenderer.cpp' api 'src/rendering.cppm' client 'src/readerprocess.cpp' tests 'tests/shelf/concurrent.cpp' }
       description 'One Qt thread per open document owns the worker process and its pipes. Resolve only the section boundaries needed for a saved text offset before counting all pages. Validate each response and read pixels into a premultiplied QImage. Prefer two samples per axis within the transfer budget. Discard an interrupted connection before issuing new work. Density changes reuse the same layout. A changed source invalidates the session.'
     }
     engine = component 'Native MuPDF worker' {
-      metadata { source 'src/readerworker.c' protocol 'src/readerwire.h' port 'ports/libmupdf/portfile.cmake' tests 'tests/shelf/engine.cpp' }
-      description 'library-render owns one MuPDF context and document. Keep native errors in C and outside the Qt process. Reuse the book between requests, relayout in points on a geometry or type change, and apply inherited leading and page margins only for flowing books. Return outline and spine metadata, stream text per page and render directly to RGBA. Embed hyphenation patterns and the private color engine. Exit on closed input.'
+      metadata { source 'src/readerworker.c' protocol 'src/readerwire.h' port 'ports/libmupdf/portfile.cmake' encoding 'ports/libmupdf/xml-utf8.patch' tests 'tests/shelf/engine.cpp' }
+      description 'library-render owns one MuPDF context and document. Honor explicit XML UTF-8 over conflicting HTML metadata before layout so text extraction, pagination and pixels agree. Keep native errors in C and outside the Qt process. Reuse the book between requests, relayout in points on a geometry or type change, and apply inherited leading and page margins only for flowing books. Return outline and spine metadata, stream text per page and render directly to RGBA. Embed hyphenation patterns and the private color engine. Exit on closed input.'
     }
     readers = component 'KDE application chooser' {
       description 'Resolve the library identity and file and open a descriptor on a worker. Subscribe to the predicted request path before sending OpenFile asynchronously with ask enabled. Handle older portals returning a different path. Only success clears New.'
@@ -135,7 +136,7 @@ model {
     bookWindow -> pagination 'Request pages, search text, navigate contents and reflow around a stable passage'
     pagination -> core 'Save progress and marks in short identity-checked transactions without changing shelf generation or work revisions'
     pagination -> calibre.annotations 'Compare the matching viewer record on EPUB open'
-    pagination -> epub 'Map Calibre positions to and from a passage in the spine document'
+    pagination -> epub 'Map Calibre positions to and from a passage in the spine document. Resolve an image coordinate only for one unambiguous plate. Check for blank padding around a full-height illustration on the render thread.'
     epub -> loose 'Update an existing Calibre position on a private copy and atomically replace the unchanged writable source. Preserve unrelated annotations.'
     pagination -> renderer 'Queue the visible spread, then bounded lookahead'
     renderer -> engine 'Launch the sibling binary and exchange bounded, versioned requests and replies over private pipes'

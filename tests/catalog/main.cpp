@@ -171,6 +171,62 @@ private slots:
         QVERIFY(epubAnchor(path,book,"epubcfi(/3/2/4/4/1:2)").before.isEmpty());
     }
 
+    void calibreOffsets()
+    {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("inline.epub");
+        writeChapters(path,{"<p>ab😀<em>nested</em>cd<strong>skipped</strong>efgh</p>"
+                            "<p id='here'><i>word</i>later</p>"
+                            "<h1><span id='marker'/><span/>Heading</h1>"});
+        const auto book = readEpub(path,false,true);
+        const auto at = [&](const QString &steps) { return epubAnchor(path,book,"epubcfi(/2/2/4/" + steps + ")"); };
+        const auto sibling = at("2/1:7");
+        QCOMPARE(sibling.before,"abnestedcdskippede");
+        QVERIFY(sibling.after.startsWith("fghwordlater"));
+        QCOMPARE(at("4[here]/2:2").after,"terHeading");
+        QCOMPARE(at("6/2[marker]:0").after,"Heading");
+        QCOMPARE(at("4[wrong]/2:2").section,0);
+        QCOMPARE(at("4/2:6").section,0);
+        QCOMPARE(epubAnchor(path,book,"epubcfi(/6/2[c1]!/4/2/1:7)").section,0);
+        QCOMPARE(epubAnchor(path,book,"epubcfi(/6/2[c1]!/4/2/3:1)").after,"dskippedefghwordlaterHeading");
+    }
+
+    void calibreSpine()
+    {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("order.epub");
+        writeChapters(path,{"<p>First</p>","<p id='cont'>Contents</p>","<p>Copyright</p>"},2,
+                      {},"epubcfi(/6/2/4/2[cont]/1:0)");
+        const auto book = readEpub(path,false,true);
+        const auto point = epubAnchor(path,book,book.locator);
+        QCOMPARE(point.section,2);
+        QCOMPARE(point.after,"Contents");
+        QCOMPARE(epubAnchor(path,book,"epubcfi(/4/2/4/2[cont]/1:0)").section,2);
+        QCOMPARE(epubAnchor(path,book,"epubcfi(/4/2/4/2/1:0)").after,"Copyright");
+        QCOMPARE(epubAnchor(path,book,"epubcfi(/6/4[c2]!/4/2/1:0)").after,"Contents");
+        QVERIFY(updateEpubPosition(path,point,"2026-01-01T01:02:03Z"));
+        QCOMPARE(readEpub(path).locator,"epubcfi(/6/2/4/2/1:0)");
+        const auto duplicate = tmp.filePath("duplicate.epub");
+        writeChapters(duplicate,{"<p id='cont'>First</p>","<p id='cont'>Other</p>"},1);
+        QCOMPARE(epubAnchor(duplicate,readEpub(duplicate,false,true),"epubcfi(/4/2/4/2[cont]/1:0)").section,0);
+    }
+
+    void calibreImages()
+    {
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("plates.epub");
+        writeChapters(path,{"<section><img src='plate.png'/></section>","<img/><img/>","<p>Text<img/></p>"});
+        const auto book = readEpub(path,false,true);
+        const auto point = epubAnchor(path,book,"epubcfi(/2/2/4/2/2@0.4:24)");
+        QVERIFY(point.singleImage);
+        QCOMPARE(point.vertical,24);
+        QVERIFY(epubAnchor(path,book,"epubcfi(/2/2/4/2@49.94:50)").singleImage);
+        for (const auto &bad : {"epubcfi(/2/2/4/4@1:24)", "epubcfi(/2/2/4/2/2@101:24)",
+                                "epubcfi(/2/2/4/2/2@0:101)", "epubcfi(/4/2/4/2@0:2)",
+                                "epubcfi(/6/2/4/2/2@1:1)"})
+            QCOMPARE(epubAnchor(path,book,bad).section,0);
+    }
+
     void calibreRoundTrip()
     {
         QTemporaryDir temp;

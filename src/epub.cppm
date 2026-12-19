@@ -12,6 +12,8 @@ export struct Publication {
     QString title, author, locator, timestamp, isbn;
     QByteArray cover;
     QStringList spine;
+    QStringList spineIds;
+    QList<int> calibreOrder; // zero-based package indexes, linear documents first
     bool rightToLeft = false;
     bool fixedLayout = false;
     bool singlePages = false;
@@ -30,6 +32,7 @@ export struct TextAnchor {
     int section = 0; // one-based spine item
     int offset = -1; // normalized text within that item
     double vertical = 0; // percent through an image-only section
+    bool singleImage = false; // element coordinates are local to one illustration
     static TextAnchor at(QStringView text, int section, int offset);
     int resolve(QStringView text) const;
 };

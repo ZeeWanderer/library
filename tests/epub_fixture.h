@@ -40,6 +40,40 @@ inline void writeEpub(const QString &path, const QList<QPair<QByteArray,QByteArr
     QCOMPARE(zip_close(archive),0);
 }
 
+inline void writeChapters(const QString &path, const QList<QByteArray> &bodies,
+                          int nonLinear = 0, const QByteArray &png = {}, const QByteArray &cfi = {},
+                          const QByteArray &head = {})
+{
+    QList<QPair<QByteArray,QByteArray>> entries{
+        {"mimetype","application/epub+zip"},
+        {"META-INF/container.xml","<container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'>"
+         "<rootfiles><rootfile full-path='book.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"}};
+    QByteArray manifest, spine;
+    for (int i = 0; i < bodies.size(); ++i) {
+        const auto id = "c" + QByteArray::number(i+1);
+        const auto name = id + ".xhtml";
+        manifest += "<item id='" + id + "' href='" + name + "' media-type='application/xhtml+xml'/>";
+        spine += "<itemref idref='" + id + (nonLinear == i+1 ? "' linear='no'/>" : "'/>");
+        entries.append({name,"<?xml version='1.0' encoding='UTF-8'?>"
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>Test</title>" + head + "</head><body>"
+            + bodies.at(i) + "</body></html>"});
+    }
+    if (!png.isEmpty()) {
+        manifest += "<item id='plate' href='plate.png' media-type='image/png'/>";
+        entries.append({"plate.png",png});
+    }
+    if (!cfi.isEmpty()) {
+        const auto mark = R"([{"type":"last-read","pos_type":"epubcfi","pos":")" + cfi
+                        + R"(","timestamp":"2023-01-01T00:00:00Z"}])";
+        entries.append({"META-INF/calibre_bookmarks.txt","encoding=json+base64:\n" + mark.toBase64()});
+    }
+    entries.append({"book.opf","<package version='3.0' unique-identifier='id' xmlns='http://www.idpf.org/2007/opf'>"
+        "<metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='id'>test</dc:identifier>"
+        "<dc:title>Test</dc:title><dc:language>en</dc:language></metadata><manifest>"
+        + manifest + "</manifest><spine>" + spine + "</spine></package>"});
+    writeEpub(path,entries);
+}
+
 inline void writeNovel(const QString &path, bool rtl = false, int chapters = 5, int paragraphs = 0,
                        const QByteArray &annotations = {})
 {

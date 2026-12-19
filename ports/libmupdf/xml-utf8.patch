@@ -1,0 +1,36 @@
+--- a/source/fitz/xml.c
++++ b/source/fitz/xml.c
+@@ -934,12 +934,29 @@
+ 		xml = strstr(s, "<?xml");
+ 		if (xml)
+ 		{
+-			enc = strstr(xml, "encoding=");
++			enc = strstr(xml, "encoding");
+ 			if (enc)
+ 			{
+-				enc = match_encoding_name(enc + 10);
+-				if (enc)
+-					table = enc;
++				enc += 8;
++				enc += strspn(enc, " \t\r\n");
++				if (*enc == '=')
++				{
++					++enc;
++					enc += strspn(enc, " \t\r\n");
++					if (*enc == '"' || *enc == '\'')
++					{
++						char quote = *enc++;
++						/* Explicit UTF-8 needs no decoder. Do not fall through
++						 * to a conflicting HTML meta tag in EPUB XHTML. */
++						if ((startswith(enc, "utf-8") && enc[5] == quote) ||
++							(startswith(enc, "utf8") && enc[4] == quote))
++						{
++							*end = '>';
++							return NULL;
++						}
++						table = match_encoding_name(enc);
++					}
++				}
+ 			}
+ 		}
+ 		*end = '>';

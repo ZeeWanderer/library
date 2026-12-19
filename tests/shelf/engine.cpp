@@ -1,4 +1,5 @@
 #include "../epub_fixture.h"
+#include "reader.h"
 
 #include <QBuffer>
 #include <QColorSpace>
@@ -6,7 +7,8 @@
 #include <QTemporaryDir>
 #include <atomic>
 
-import library.rendering;
+import library.catalog;
+import library.epub;
 
 class EngineTest final : public QObject {
     Q_OBJECT
@@ -61,6 +63,134 @@ private slots:
         QCOMPARE(automatic.index(layout,{},stop).pages,first.pages);
         QCOMPARE(automatic.paint(layout,1,{934,1296},stop),picture);
         QCOMPARE(manual.index(layout,{},stop).pages,plain.pages);
+    }
+
+    void declaredEncoding()
+    {
+        QTemporaryDir tmp;
+        const auto clean = tmp.filePath("clean.epub");
+        const auto conflict = tmp.filePath("conflict.epub");
+        const QByteArray paragraph = "<p>She’s reading “Chapter Two” — the sailor’s tale.</p>";
+        writeChapters(clean,{paragraph.repeated(34)});
+        writeChapters(conflict,{paragraph.repeated(34)},0,{},{},
+                      "<meta http-equiv='Content-Type' content='text/html; charset=windows-1252'/>");
+        const std::atomic_bool stop = false;
+        ReaderProcess reference(clean), reader(conflict);
+        for (const auto &layout : {PageLayout{{500,694},19}, PageLayout{{405,570},22}}) {
+            const auto pages = reader.index(layout,{},stop).pages;
+            QVERIFY(pages.size() > 1);
+            QVERIFY(pages.first().contains("She’s"));
+            QCOMPARE(pages,reference.index(layout,{},stop).pages);
+            const auto raster = reader.paint(layout,1,layout.size,stop);
+            QVERIFY(!raster.isNull());
+            QCOMPARE(raster,reference.paint(layout,1,layout.size,stop));
+        }
+    }
+
+    void existingCursorAfterDecodingFix()
+    {
+        ReadingIndex book;
+        book.pages = {"Opening", "Here’s the passage that moved", "Last page"};
+        book.spinePages = {1};
+        book.finish(false);
+        QString cursor;
+        const auto saved = QStringLiteral("text-v2:1:40:40:0:3:Hereâsthepassagethatmoved");
+        QCOMPARE(book.pageAt(saved,&cursor),2);
+        QCOMPARE(cursor,book.location(2));
+        QCOMPARE(book.pageAt(cursor),2);
+        // A repeated passage is insufficient evidence to override an offset.
+        ReadingIndex repeated;
+        repeated.pages = {book.pages[1],book.pages[1]};
+        repeated.spinePages = {1};
+        repeated.finish(false);
+        QCOMPARE(repeated.pageAt(saved,&cursor),2);
+        QCOMPARE(cursor,saved);
+    }
+
+    void resumePlate_data()
+    {
+        QTest::addColumn<QByteArray>("plate");
+        QTest::addColumn<int>("expected");
+        const QByteArray image = "<section><img src='plate.png'/></section>";
+        QTest::newRow("one-page") << image << 2;
+        QTest::newRow("padded-svg") << QByteArray(
+            "<div><svg xmlns='http://www.w3.org/2000/svg' height='100%' width='100%' viewBox='0 0 120 180'"
+            " xmlns:xlink='http://www.w3.org/1999/xlink'><image height='180' width='120' xlink:href='plate.png'/>"
+            "</svg></div>") << 3;
+        QTest::newRow("ambiguous") << (image + QByteArray("<p>...</p>").repeated(80)) << 1;
+    }
+
+    void resumePlate()
+    {
+        QFETCH(QByteArray,plate);
+        QFETCH(int,expected);
+        QTemporaryDir tmp;
+        const auto path = tmp.filePath("picture.epub");
+        QImage image(120,180,QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QBuffer bytes;
+        QVERIFY(bytes.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&bytes,"PNG"));
+        writeChapters(path,{"<p>Beginning</p>",plate,"<p>End</p>"},
+                      0,bytes.data(),"epubcfi(/4/2/4/2/2@0.4:24)");
+        const auto root = tmp.filePath("plate.library");
+        const auto id = Catalog::create(root);
+        Catalog catalog(root);
+        const auto file = catalog.importFile({path,"Books"});
+        ReaderDocument reader;
+        reader.repaginate({500,694},{500,694},19);
+        reader.open(catalog.filePath(file),file,root,id);
+        QTRY_VERIFY_WITH_TIMEOUT(reader.available(),10000);
+        if (expected != 2)
+            QVERIFY(reader.count() > 3);
+        QCOMPARE(reader.position(),expected);
+        if (expected != 1)
+            QVERIFY(reader.location().startsWith("text-v2:2:"));
+        reader.repaginate({405,570},{405,570},22);
+        QTRY_VERIFY_WITH_TIMEOUT(reader.available(),10000);
+        QCOMPARE(reader.position(),expected);
+    }
+
+    void resumeFromCalibre()
+    {
+        QTemporaryDir tmp;
+        const auto root = tmp.filePath("fixture.library");
+        const auto path = tmp.filePath("conflict.epub");
+        const QByteArray filler = "<p>The sailor’s map led through the harbour, across the bay and beyond the islands.</p>";
+        const QByteArray cfi = "epubcfi(/4/2/4/122/2:6)";
+        writeChapters(path,{"<p>First page</p>",filler.repeated(60) +
+                      "<p><i>At dusk</i> near Lantern Point the boats came back.</p>"},0,{},cfi,
+                      "<meta http-equiv='Content-Type' content='text/html; charset=windows-1252'/>");
+        const auto id = Catalog::create(root);
+        Catalog catalog(root);
+        const auto file = catalog.importFile({path,"Books"});
+        const auto copy = catalog.filePath(file);
+        const auto open = [&](ReaderDocument &reader, QSize size, int font) {
+            reader.repaginate(size,size,font);
+            reader.open(copy,file,root,id);
+            QTRY_VERIFY_WITH_TIMEOUT(reader.available() || !reader.error().isEmpty(),10000);
+            QVERIFY2(reader.error().isEmpty(),qPrintable(reader.error()));
+        };
+        for (const auto &layout : {PageLayout{{500,694},19}, PageLayout{{405,570},22}}) {
+            ReaderDocument reader;
+            open(reader,layout.size,layout.font);
+            QVERIFY(reader.position() > 2);
+            QVERIFY(reader.location().startsWith("text-v2:2:"));
+            QVERIFY2(reader.location().endsWith("LanternPointtheboatscameback"),qPrintable(reader.location()));
+            QCOMPARE(catalog.readingPosition(file).locator,QString::fromLatin1(cfi));
+        }
+        {
+            ReaderDocument reader;
+            open(reader,{500,694},19);
+            reader.jump(1);
+            QTRY_VERIFY(reader.ready(1,1));
+            reader.settle(1);
+            QTRY_VERIFY(catalog.readingPosition(file).locator.startsWith("text-v2:1:"));
+        }
+        ReaderDocument reopened;
+        open(reopened,{405,570},22);
+        QCOMPARE(reopened.position(),1);
+        QCOMPARE(readEpub(copy).locator,QString::fromLatin1(cfi));
     }
 
     void colorProfile()
